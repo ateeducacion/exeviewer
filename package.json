@@ -5,6 +5,9 @@
     "main": "server.js",
     "type": "module",
     "scripts": {
+        "sync:reader": "node scripts/reader.mjs --sync",
+        "verify:reader": "node scripts/reader.mjs --check",
+        "test": "node --test tests/*.test.mjs",
         "start": "bun run server.js",
         "start:node": "node server.js",
         "generate-icons": "node scripts/generate-icons.js"
@@ -19,6 +22,7 @@
     "author": "",
     "license": "AGPL-3.0-or-later",
     "devDependencies": {
+        "playwright": "1.66.0",
         "png-to-ico": "^3.0.2",
         "sharp": "^0.35.5"
     }

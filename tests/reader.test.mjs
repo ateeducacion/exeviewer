@@ -1,0 +1,233 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { extname, resolve, sep } from 'node:path';
+import { after, test } from 'node:test';
+import playwright from 'playwright';
+import { identify } from '../js/course.js';
+
+// Build small ZIPs with the Python standard library. No second decoder in the app.
+function archive(entries) {
+    return execFileSync('python3', ['-c', [
+        'import sys, json, zipfile',
+        'with zipfile.ZipFile(sys.stdout.buffer, "w") as z:',
+        '    for path, data in json.load(sys.stdin).items(): z.writestr(zipfile.ZipInfo(path), data)'
+    ].join('\n')], { input: JSON.stringify(entries) });
+}
+
+const legacy = {
+    'base.css': 'body { color: rgb(0, 68, 0) }', 'nav.css': '', 'exe_jquery.js': '',
+    'common.js': "document.documentElement.dataset.loaded = 'yes'",
+    'index.html': '<head><link rel="stylesheet" href="Base.CSS"><script src="common.js"></script></head>' +
+        '<body id="start"><a href="Lesson%201.html?q=note&amp;nav=1#point">Next</a></body>',
+    'lesson 1.html': '<body id="lesson"><p id="point">Lesson</p><a href="missing.txt">Missing</a></body>'
+};
+const course = archive(Object.fromEntries(Object.entries(legacy).map(([k, v]) => ['Book/' + k, v])));
+const simple = archive({
+    'content/css/base.css': '', 'libs/exe_export.js': '', 'libs/common.js': '',
+    'index.html': '<body id="modern">Here</body>'
+});
+const prefix = '/campus/viewer/';
+const paths = [];
+let embedMode = false;
+const server = createServer((req, res) => {
+    const { pathname } = new URL(req.url, 'http://localhost');
+    paths.push(pathname);
+    if (pathname === prefix + 'js/config.js') {
+        res.setHeader('content-type', 'application/javascript');
+        return res.end('window.exeViewerConfig = ' + JSON.stringify({ embedMode }));
+    }
+    const file = resolve(pathname.slice(prefix.length) || 'index.html');
+    if (!pathname.startsWith(prefix) || !file.startsWith(process.cwd() + sep)) return res.writeHead(404).end();
+    const types = { '.js': 'application/javascript', '.html': 'text/html', '.css': 'text/css', '.json': 'application/json' };
+    try {
+        res.setHeader('content-type', types[extname(file)] || 'application/octet-stream');
+        res.end(readFileSync(file));
+    } catch {
+        res.writeHead(404).end();
+    }
+});
+server.listen(0, '127.0.0.1');
+await once(server, 'listening');
+const base = 'http://127.0.0.1:' + server.address().port + prefix;
+after(() => server.close());
+const engine = playwright[process.env.BROWSER || 'chromium'];
+const browser = await engine.launch();
+after(() => browser.close());
+
+async function open(t, query = '', config = {}, storageError) {
+    const context = await browser.newContext({ locale: 'en', serviceWorkers: 'block' });
+    t.after(() => context.close());
+    const errors = [];
+    context.on('weberror', err => errors.push(err.error().message));
+    t.after(() => assert.deepEqual(errors, []));
+    await context.route('**/js/config.js', route => route.fulfill({
+        contentType: 'application/javascript', body: 'window.exeViewerConfig=' + JSON.stringify(config)
+    }));
+    if (storageError) await context.addInitScript(name => {
+        Object.defineProperty(window, 'indexedDB', { get() { throw new DOMException('Unavailable', name); } });
+    }, storageError);
+    const page = await context.newPage();
+    page.setDefaultTimeout(7500);
+    await page.goto(base + query);
+    return page;
+}
+
+const upload = (page, buffer, name = 'book.zip') => page.locator('#fileInput').setInputFiles({
+    name, mimeType: 'application/zip', buffer
+});
+const content = page => page.frameLocator('#contentFrame');
+async function isolated(page, selector) {
+    assert.equal(await content(page).locator(selector).evaluate(() => window.origin), 'null');
+    const sandbox = await page.locator('#contentFrame').getAttribute('sandbox');
+    assert.match(sandbox, /\ballow-scripts\b/);
+    assert.doesNotMatch(sandbox, /allow-same-origin/);
+}
+
+test('distinguishes web exports, optional validation and editable projects', () => {
+    const entries = new Map(Object.entries(legacy));
+    assert.equal(identify(entries, true).indexEntry, 'index.html');
+    const plain = new Map([['intro.htm', 'hello']]);
+    assert.throws(() => identify(plain, true), /notExeContent/);
+    assert.equal(identify(plain, false).indexEntry, 'intro.htm');
+    assert.throws(() => identify(new Map([['contentv3.xml', '']]), false), /editable/);
+    assert.throws(() => identify(new Map([['notes.txt', '']]), true), /noHtmlFiles/);
+    assert.throws(() => identify(new Map(), true), /emptyZip/);
+});
+
+test('opens a wrapped course without a service worker and replays one history entry per page', async t => {
+    const page = await open(t, '?teacher-mode=yes&exe-presentation=0');
+    await upload(page, course);
+    await isolated(page, '#start');
+    assert.equal(await page.evaluate(() => navigator.serviceWorker?.controller ?? null), null);
+    assert.deepEqual(await content(page).locator('body').evaluate(el =>
+        [document.documentElement.dataset.loaded, getComputedStyle(el).color, location.search]),
+        ['yes', 'rgb(0, 68, 0)', '?exe-teacher=1&exe-presentation=0']);
+    await content(page).getByText('Next').click();
+    await isolated(page, '#lesson');
+    assert.equal(await content(page).locator('#point').evaluate(() => location.search + location.hash),
+        '?exe-teacher=1&q=note&nav=1#point');
+    await content(page).getByText('Missing').click();
+    await page.locator('#storageWarningMessage').filter({ hasText: 'missing' }).waitFor();
+    await page.goBack();
+    await isolated(page, '#start');
+    await page.goBack();
+    await page.locator('#dropZone').waitFor();
+    await page.goForward();
+    await isolated(page, '#start');
+    await page.goForward();
+    await isolated(page, '#lesson');
+    assert.equal(paths.some(path => path.startsWith(prefix + 'viewer/')), false);
+});
+
+test('detaches an independent course without browser storage and replaces it in the parent', async t => {
+    const page = await open(t, '?exe-teacher-toggler=true&exe-presentation=1', {}, 'QuotaExceededError');
+    await upload(page, course);
+    await isolated(page, '#start');
+    await page.locator('#storageWarningMessage').filter({ hasText: 'Not enough storage' }).waitFor();
+    assert.equal(await content(page).locator('body').evaluate(() => location.search), '?exe-teacher=1&exe-presentation=1');
+    const [tab] = await Promise.all([page.waitForEvent('popup'), page.locator('#btnNewWindow').click()]);
+    await isolated(tab, '#start');
+    assert.equal(await tab.evaluate(() => window.opener === null), true);
+    await content(tab).getByText('Next').click();
+    await isolated(tab, '#lesson');
+    await isolated(page, '#start');
+    await page.locator('#btnLoadNew').click();
+    await page.locator('#btnConfirmExit').click();
+    await page.locator('#dropZone').waitFor();
+    await upload(page, simple, 'modern.elpx');
+    await isolated(page, '#modern');
+    await isolated(tab, '#lesson');
+});
+
+test('reports invalid packages, then handles drag and drop and an unavailable resource', async t => {
+    const page = await open(t, '', { validateExeContent: false });
+    await upload(page, Buffer.from('not a package'));
+    await page.locator('#errorMessage').filter({ hasText: 'valid' }).waitFor();
+    await upload(page, archive({ 'contentv3.xml': '<project/>' }));
+    await page.locator('#errorMessage').filter({ hasText: 'older project' }).waitFor();
+    const plain = archive({
+        'intro.htm': '<body id="intro"><a href="bad.html">Broken</a></body>',
+        'bad.html': '<script src="libs/exe_math/tex-mml-svg.js"></script>'
+    });
+    await page.locator('#dropZone').evaluate((zone, bytes) => {
+        const dataTransfer = new DataTransfer();
+        dataTransfer.items.add(new File([new Uint8Array(bytes)], 'generic.zip'));
+        zone.dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer }));
+    }, [...plain]);
+    await isolated(page, '#intro');
+    await content(page).getByText('Broken').click();
+    await page.locator('#storageWarningMessage').filter({ hasText: 'missing' }).waitFor();
+    await isolated(page, '#intro');
+});
+
+test('reads an old expanded course offline and saves one original on replacement', async t => {
+    const context = await engine.launchPersistentContext('', { locale: 'en' });
+    t.after(() => context.close());
+    const page = await context.newPage();
+    page.setDefaultTimeout(15000);
+    await page.goto(base);
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+    await page.evaluate(entries => new Promise((resolve, reject) => {
+        const request = indexedDB.open('exeviewer-content', 1);
+        request.onupgradeneeded = () => request.result.createObjectStore('files');
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+            const db = request.result;
+            const tx = db.transaction('files', 'readwrite');
+            for (const key of Object.keys(entries)) entries[key] = new TextEncoder().encode(entries[key]).buffer;
+            tx.objectStore('files').put(entries, 'content');
+            tx.objectStore('files').put({}, 'options');
+            tx.oncomplete = () => resolve();
+            tx.onabort = () => reject(tx.error);
+            db.close();
+        };
+    }), legacy);
+    await context.setOffline(true);
+    await page.reload();
+    await isolated(page, '#start');
+    await page.goBack();
+    await page.locator('#dropZone').waitFor();
+    await upload(page, simple, 'modern.elpx');
+    await isolated(page, '#modern');
+    await page.waitForFunction(scope => new Promise(resolve => {
+        const request = indexedDB.open('exeviewer-content', 1);
+        request.onsuccess = () => {
+            const db = request.result;
+            const files = db.transaction('files').objectStore('files');
+            const saved = files.get('course:' + scope);
+            const count = files.count();
+            count.onsuccess = () => resolve(count.result === 1 && saved.result?.name === 'modern.elpx');
+            db.close();
+        };
+    }), prefix);
+    await page.reload();
+    await isolated(page, '#modern');
+
+    // Changing only the deployment configuration must take effect on the first new visit.
+    await context.setOffline(false);
+    embedMode = true;
+    t.after(() => { embedMode = false; });
+    const embedded = await context.newPage();
+    await embedded.goto(base);
+    await embedded.locator('#errorAlert').waitFor();
+    assert.equal(await embedded.locator('#viewerContainer').isVisible(), false);
+    await context.setOffline(true);
+    await embedded.reload();
+    await embedded.locator('#errorAlert').waitFor();
+});
+
+test('embed mode ignores a saved course and honors the language supplied by the parent', async t => {
+    const page = await open(t);
+    await upload(page, simple);
+    await isolated(page, '#modern');
+    await page.context().route('**/js/config.js', route => route.fulfill({
+        contentType: 'application/javascript', body: 'window.exeViewerConfig={embedMode:true}'
+    }));
+    await page.goto(base + '?lang=es-ES');
+    await page.locator('#errorAlert').waitFor();
+    assert.equal(await page.locator('html').getAttribute('lang'), 'es');
+    assert.equal(await page.locator('#viewerContainer').isVisible(), false);
+});

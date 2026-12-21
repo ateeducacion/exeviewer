@@ -111,15 +111,6 @@ async function handleRequest(req, res) {
         pathname = '/index.html';
     }
 
-    // Requests to /viewer/* will be handled by the Service Worker
-    // The server returns 404 for these, letting the SW intercept
-    if (pathname.startsWith('/viewer/')) {
-        res.writeHead(404);
-        res.end('Not Found - Content served by Service Worker');
-        return;
-    }
-
-    // Serve static files
     await serveFile(pathname, res);
 }
 

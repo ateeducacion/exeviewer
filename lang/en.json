@@ -34,10 +34,15 @@
         "downloadingViaProxy": "Downloading from Google Drive..."
     },
     "errors": {
+        "packageLimit": "The viewer accepts up to 250 MiB compressed, 500 MiB extracted and 5,000 files.",
+        "editable": "Open this older project in eXeLearning and export a website or an ELPX with HTML pages.",
+        "retryPage": "Page unavailable. Try again",
+        "resourceMissing": "This resource is missing from the package. Check the original export.",
+        "clearFailed": "Could not clear the saved course. Check your browser storage settings.",
         "invalidFile": "Please select a valid .zip or .elpx file.",
         "emptyZip": "The file appears to be empty.",
         "noHtmlFiles": "No HTML files found in the package.",
-        "processingFailed": "Failed to process the file.",
+        "processingFailed": "Could not open the course. Check that the export includes all resources and try again.",
         "swNotSupported": "Service Workers are not supported in this browser.",
         "swSecureContext": "Service Workers require a secure context (HTTPS or localhost).",
         "swTimeout": "Timeout waiting for Service Worker controller.",

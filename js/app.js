@@ -1,3 +1,5 @@
+import { decode, identify, mount, playerScript, savedCourse } from './course.js';
+
 /**
  * eXeViewer - Main Application
  * Handles file loading, ZIP extraction, and content display
@@ -42,12 +44,12 @@
 
     // Application state
     const state = {
-        serviceWorkerReady: false,
-        serviceWorkerRegistration: null,
+        source: null,
+        viewer: null,
+        generation: 0,
+        position: null,
         currentPackageName: null,
         contentFromUrl: null,  // Stores the source URL when content is loaded from URL
-        historyNavigationCount: 0,  // Counter to track pending history navigations
-        zipWorker: null,  // Web Worker for ZIP extraction
         isRestoredContent: false,  // True if content was restored from IndexedDB
         currentErrorKey: null,  // Current error translation key (for language updates)
         currentStorageWarningKey: null,  // Current storage warning key (for language updates)
@@ -135,20 +137,6 @@
     }
 
     /**
-     * Append ?exe-teacher=1 to a viewer URL when teacher mode is enabled.
-     * The eXeLearning package reads its own location.search to offer the selector, and the
-     * Service Worker matches on pathname only, so the query string is safe to add here.
-     * @param {string} url - The viewer URL (e.g. ".../viewer/index.html")
-     * @returns {string} The URL, with ?exe-teacher=1 appended when applicable
-     */
-    function withTeacherParam(url) {
-        if (!isTeacherModeEnabled() || /[?&]exe-teacher=/.test(url)) {
-            return url;
-        }
-        return url + (url.includes('?') ? '&' : '?') + 'exe-teacher=1';
-    }
-
-    /**
      * The ?exe-presentation value of the eXeViewer page, or null when it is absent.
      * @returns {string|null}
      */
@@ -163,21 +151,6 @@
      */
     function isPresentationModeRequested() {
         return ['1', 'true', 'yes'].includes(getPresentationParam());
-    }
-
-    /**
-     * Pass ?exe-presentation from the eXeViewer page on to a viewer URL. Web site exports
-     * of eXeLearning v4.0.6+ read it: 1/true/yes enter presentation mode, 0 only offers its
-     * toggle. The package then carries it in its own links from page to page.
-     * @param {string} url - The viewer URL (e.g. ".../viewer/index.html")
-     * @returns {string} The URL, with ?exe-presentation appended when applicable
-     */
-    function withPresentationParam(url) {
-        const value = getPresentationParam();
-        if (value === null || /[?&]exe-presentation=/.test(url)) {
-            return url;
-        }
-        return url + (url.includes('?') ? '&' : '?') + 'exe-presentation=' + encodeURIComponent(value);
     }
 
     /**
@@ -199,16 +172,6 @@
     }
 
     /**
-     * Check if we're in a secure context
-     */
-    function isSecureContext() {
-        return window.isSecureContext ||
-               location.protocol === 'https:' ||
-               location.hostname === 'localhost' ||
-               location.hostname === '127.0.0.1';
-    }
-
-    /**
      * Format bytes to human readable string
      * @param {number} bytes - Number of bytes
      * @returns {string} Formatted string (e.g., "1.5 MB")
@@ -219,43 +182,6 @@
         const sizes = ['B', 'KB', 'MB', 'GB'];
         const i = Math.floor(Math.log(bytes) / Math.log(k));
         return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
-    }
-
-    /**
-     * Estimate storage quota and usage
-     * @returns {Promise<{quota: number, usage: number, available: number}|null>}
-     */
-    async function estimateStorage() {
-        if (navigator.storage && navigator.storage.estimate) {
-            try {
-                const estimate = await navigator.storage.estimate();
-                return {
-                    quota: estimate.quota || 0,
-                    usage: estimate.usage || 0,
-                    available: (estimate.quota || 0) - (estimate.usage || 0)
-                };
-            } catch (err) {
-                console.warn('[App] Storage estimation failed:', err);
-                return null;
-            }
-        }
-        return null;
-    }
-
-    /**
-     * Calculate approximate size of extracted files object
-     * @param {Object} files - Map of file paths to base64-encoded contents
-     * @returns {number} Approximate size in bytes
-     */
-    function calculateFilesSize(files) {
-        let totalSize = 0;
-        for (const path in files) {
-            // Base64 string: actual binary size is about 3/4 of string length
-            // But we're storing the base64 string, so use full length
-            totalSize += path.length + files[path].length;
-        }
-        // Add some overhead for object structure
-        return Math.ceil(totalSize * 1.1);
     }
 
     /**
@@ -357,7 +283,7 @@
      * Update the package name when language changes (for restored content)
      */
     function updateRestoredContentName() {
-        if (state.isRestoredContent && elements.packageName) {
+        if (state.isRestoredContent && !state.source?.file && elements.packageName) {
             state.currentPackageName = i18n.t('navbar.restoredContent');
             elements.packageName.textContent = state.currentPackageName;
             elements.packageName.title = state.currentPackageName;
@@ -376,34 +302,6 @@
         const controller = navigator.serviceWorker.controller;
         return !!controller &&
             controller.scriptURL === new URL(getBasePath() + 'sw.js', window.location.href).href;
-    }
-
-    /**
-     * Wait for this installation's Service Worker to be controlling the page
-     */
-    function waitForController(timeout = 5000) {
-        return new Promise((resolve, reject) => {
-            if (isControlledByOwnWorker()) {
-                resolve(navigator.serviceWorker.controller);
-                return;
-            }
-
-            const timeoutId = setTimeout(() => {
-                navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
-                reject(new Error('errors.swTimeout'));
-            }, timeout);
-
-            const onControllerChange = () => {
-                if (!isControlledByOwnWorker()) {
-                    return;
-                }
-                clearTimeout(timeoutId);
-                navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
-                resolve(navigator.serviceWorker.controller);
-            };
-
-            navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
-        });
     }
 
     /**
@@ -544,332 +442,14 @@
         });
     }
 
-    /**
-     * Register the Service Worker
-     */
+    // A worker is only needed to install and update the offline shell.
     async function registerServiceWorker() {
-        if (!('serviceWorker' in navigator)) {
-            throw new Error('errors.swNotSupported');
-        }
-
-        if (!isSecureContext()) {
-            throw new Error('errors.swSecureContext');
-        }
-
-        const basePath = getBasePath();
-        const swPath = basePath + 'sw.js';
-        console.log('[App] Registering Service Worker at:', swPath);
-
-        try {
-            // Check for existing registration first. getRegistration() returns the
-            // closest matching one, which may belong to another installation with
-            // a broader scope on the same origin: only reuse our own.
-            const scopeUrl = new URL(basePath, window.location.href).href;
-            const matchingReg = await navigator.serviceWorker.getRegistration(basePath);
-            const existingReg = matchingReg && matchingReg.scope === scopeUrl ? matchingReg : null;
-
-            if (existingReg) {
-                console.log('[App] Found existing Service Worker registration');
-                state.serviceWorkerRegistration = existingReg;
-                watchForUpdates(existingReg);
-
-                // If there's an active worker, we're good. Check this BEFORE any
-                // network work: offline, update() rejects and must never be able
-                // to invalidate a perfectly usable active worker.
-                if (existingReg.active) {
-                    console.log('[App] Service Worker is active');
-
-                    // Make sure it claims clients
-                    if (!isControlledByOwnWorker()) {
-                        existingReg.active.postMessage({ type: 'CLAIM_CLIENTS' });
-                        await waitForController();
-                    }
-
-                    if (config.embedMode) {
-                        await applyWaitingWorker(existingReg);
-                    }
-
-                    state.serviceWorkerReady = true;
-
-                    // Opportunistic update check, fire-and-forget. It is never a
-                    // precondition for using the worker we already have.
-                    existingReg.update().catch(err => {
-                        console.log('[App] Update check skipped (offline?):', err.message);
-                    });
-
-                    return;
-                }
-            }
-
-            // Reuse a registration that is still installing/waiting rather than
-            // calling register() again, which would need the network.
-            let registration = (existingReg && (existingReg.installing || existingReg.waiting))
-                ? existingReg
-                : null;
-
-            if (!registration) {
-                // Register new Service Worker (requires network - first visit only)
-                registration = await navigator.serviceWorker.register(swPath, {
-                    scope: basePath
-                });
-                watchForUpdates(registration);
-            }
-
-            state.serviceWorkerRegistration = registration;
-            console.log('[App] Service Worker registered with scope:', registration.scope);
-
-            // Wait for the Service Worker to become active
-            const sw = registration.installing || registration.waiting || registration.active;
-
-            if (sw) {
-                if (sw.state === 'activated') {
-                    console.log('[App] Service Worker already activated');
-                } else {
-                    console.log('[App] Waiting for Service Worker to activate...');
-                    await new Promise((resolve) => {
-                        // A worker stuck in 'waiting' would never activate on its
-                        // own, so never block indefinitely on this.
-                        const timeoutId = setTimeout(resolve, 10000);
-
-                        sw.addEventListener('statechange', function onStateChange(e) {
-                            console.log('[App] Service Worker state:', e.target.state);
-                            if (e.target.state === 'activated' || e.target.state === 'redundant') {
-                                sw.removeEventListener('statechange', onStateChange);
-                                clearTimeout(timeoutId);
-                                resolve();
-                            }
-                        });
-
-                        // Check if already activated
-                        if (sw.state === 'activated') {
-                            clearTimeout(timeoutId);
-                            resolve();
-                        }
-                    });
-                }
-            }
-
-            // Wait for the SW to control the page
-            if (!isControlledByOwnWorker()) {
-                console.log('[App] Waiting for controller...');
-                if (registration.active) {
-                    registration.active.postMessage({ type: 'CLAIM_CLIENTS' });
-                }
-                await waitForController();
-            }
-
-            state.serviceWorkerReady = true;
-            console.log('[App] Service Worker ready and controlling');
-
-        } catch (error) {
-            console.error('[App] Service Worker registration failed:', error);
-            throw error;
-        }
-    }
-
-    /**
-     * Send content to the Service Worker using a more reliable method
-     * @param {Object} files - Map of file paths to file contents
-     * @returns {Promise<{fileCount: number, storageWarning?: string, storageError?: string}>}
-     */
-    async function sendContentToServiceWorker(files) {
-        // Ensure we have a controller
-        if (!isControlledByOwnWorker()) {
-            console.log('[App] No controller, waiting...');
-            await waitForController();
-        }
-
-        // Request persistent storage so the browser does not evict IndexedDB content
-        // Not in embed mode: it never restores content, and Firefox may prompt
-        if (config.autoRestoreContent && !config.embedMode && navigator.storage && navigator.storage.persist) {
-            navigator.storage.persist().then(granted => {
-                console.log(`[App] Persistent storage ${granted ? 'granted' : 'not granted'}`);
-            }).catch(err => {
-                console.warn('[App] Could not request persistent storage:', err);
-            });
-        }
-
-        // Preventive storage check
-        let storageWarning = null;
-        const filesSize = calculateFilesSize(files);
-        const storageEstimate = await estimateStorage();
-
-        if (storageEstimate) {
-            console.log(`[App] Storage: ${formatBytes(storageEstimate.available)} available, file needs ~${formatBytes(filesSize)}`);
-
-            // Warn if file size is more than 80% of available space
-            if (filesSize > storageEstimate.available * 0.8) {
-                storageWarning = i18n.t('errors.storageQuotaWarning', {
-                    fileSize: formatBytes(filesSize),
-                    available: formatBytes(storageEstimate.available)
-                });
-                console.warn('[App] Storage warning:', storageWarning);
-            }
-        }
-
-        return new Promise((resolve) => {
-            const timeout = setTimeout(() => {
-                console.warn('[App] Content send timeout, continuing anyway');
-                resolve({ fileCount: Object.keys(files).length, storageWarning });
-            }, 10000);
-
-            const messageHandler = (event) => {
-                if (event.data && event.data.type === 'CONTENT_READY') {
-                    clearTimeout(timeout);
-                    navigator.serviceWorker.removeEventListener('message', messageHandler);
-                    console.log('[App] Content ready, files:', event.data.fileCount);
-
-                    // Include storage warning and any error from SW
-                    resolve({
-                        fileCount: event.data.fileCount,
-                        storageWarning,
-                        storageError: event.data.storageError
-                    });
-                }
-            };
-
-            navigator.serviceWorker.addEventListener('message', messageHandler);
-
-            // Send content to Service Worker
-            console.log('[App] Sending content to Service Worker...');
-
-            // Collect ArrayBuffers for transfer (zero-copy)
-            const transferables = Object.values(files).filter(v => v instanceof ArrayBuffer);
-            console.log(`[App] Transferring ${transferables.length} ArrayBuffers`);
-
-            navigator.serviceWorker.controller.postMessage({
-                type: 'SET_CONTENT',
-                data: {
-                    files,
-                    options: {
-                        openExternalLinksInNewWindow: config.openExternalLinksInNewWindow
-                    }
-                }
-            }, transferables);
+        if (!('serviceWorker' in navigator)) return;
+        const registration = await navigator.serviceWorker.register(getBasePath() + 'sw.js', {
+            scope: getBasePath()
         });
-    }
-
-    /**
-     * Clear content from the Service Worker
-     */
-    async function clearServiceWorkerContent() {
-        if (!isControlledByOwnWorker()) {
-            return;
-        }
-
-        return new Promise((resolve) => {
-            const timeout = setTimeout(resolve, 2000);
-
-            const messageHandler = (event) => {
-                if (event.data && event.data.type === 'CONTENT_CLEARED') {
-                    clearTimeout(timeout);
-                    navigator.serviceWorker.removeEventListener('message', messageHandler);
-                    resolve();
-                }
-            };
-
-            navigator.serviceWorker.addEventListener('message', messageHandler);
-
-            navigator.serviceWorker.controller.postMessage({
-                type: 'CLEAR_CONTENT'
-            });
-        });
-    }
-
-    /**
-     * Extract ZIP file contents using Web Worker
-     * @param {File} file - The ZIP file to extract
-     * @returns {Object} Map of file paths to ArrayBuffer contents
-     */
-    async function extractZipContents(file) {
-        updateLoadingText(i18n.t('loading.readingZip'));
-
-        return new Promise((resolve, reject) => {
-            // Create worker if it doesn't exist
-            if (!state.zipWorker) {
-                const workerPath = getBasePath() + 'js/zip.worker.js';
-                console.log('[App] Creating ZIP Worker at:', workerPath);
-                state.zipWorker = new Worker(workerPath);
-            }
-
-            const worker = state.zipWorker;
-
-            worker.onmessage = (e) => {
-                const { type, files, fileCount, message, processed, total } = e.data;
-
-                switch (type) {
-                    case 'progress':
-                        if (message === 'reading') {
-                            updateLoadingText(i18n.t('loading.readingZip'));
-                        } else if (message === 'extracting') {
-                            updateLoadingText(i18n.t('loading.extractingFiles', { processed, total }));
-                        }
-                        break;
-
-                    case 'complete':
-                        console.log(`[App] Extracted ${fileCount} files via Worker`);
-                        resolve(files);
-                        break;
-
-                    case 'error':
-                        console.error('[App] Worker error:', message);
-                        reject(new Error(message));
-                        break;
-                }
-            };
-
-            worker.onerror = (error) => {
-                console.error('[App] Worker crashed:', error);
-                state.zipWorker.terminate();
-                state.zipWorker = null;
-                reject(new Error('errors.processingFailed'));
-            };
-
-            // Send file to worker for processing
-            console.log('[App] Sending file to Worker for extraction');
-            worker.postMessage({ file });
-        });
-    }
-
-    /**
-     * Validate that the extracted files are from an eXeLearning package
-     * @param {Object} files - Map of file paths to file contents
-     * @returns {boolean} True if the content is valid eXeLearning content
-     */
-    function isValidExeContent(files) {
-        const fileList = Object.keys(files);
-
-        // Helper to check if a file exists (case-insensitive)
-        const hasFile = (path) => {
-            const normalizedPath = path.toLowerCase().replace(/\\/g, '/');
-            return fileList.some(f => f.toLowerCase().replace(/\\/g, '/') === normalizedPath);
-        };
-
-        // Type 1 (legacy): index.html, base.css, nav.css, common.js, exe_jquery.js
-        const isType1 = hasFile('index.html') &&
-                        hasFile('base.css') &&
-                        hasFile('nav.css') &&
-                        hasFile('common.js') &&
-                        hasFile('exe_jquery.js');
-
-        if (isType1) {
-            console.log('[App] Detected eXeLearning content type 1 (legacy)');
-            return true;
-        }
-
-        // Type 2 (modern/.elpx): index.html, content/css/base.css, libs/exe_export.js, libs/common.js
-        const isType2 = hasFile('index.html') &&
-                        hasFile('content/css/base.css') &&
-                        hasFile('libs/exe_export.js') &&
-                        hasFile('libs/common.js');
-
-        if (isType2) {
-            console.log('[App] Detected eXeLearning content type 2 (modern)');
-            return true;
-        }
-
-        console.warn('[App] Content does not match eXeLearning package structure');
-        return false;
+        watchForUpdates(registration);
+        if (config.embedMode) await applyWaitingWorker(registration);
     }
 
     /**
@@ -1125,6 +705,7 @@
      * @param {string} url - The URL to download from
      */
     async function downloadFromUrl(url) {
+        const generation = ++state.generation;
         // Validate URL
         if (!url || !url.trim()) {
             showError('errors.invalidUrl');
@@ -1299,13 +880,10 @@
 
             console.log(`[App] Downloaded ${filename} (${blob.size} bytes)${usedProxy ? ' via proxy' : ''}`);
 
-            // Store the source URL for sharing functionality
-            state.contentFromUrl = url.trim();
-
-            // Process the file using existing function
-            await processFile(file);
+            if (generation === state.generation) await openCourse({ file, url: url.trim() });
 
         } catch (error) {
+            if (generation !== state.generation) return;
             console.error('[App] Error downloading from URL:', error);
 
             if (error.message === 'GOOGLE_DRIVE_BLOCKED') {
@@ -1321,95 +899,62 @@
         }
     }
 
-    /**
-     * Process the selected file
-     * @param {File} file - The file to process
-     */
-    async function processFile(file) {
-        // Validate file type
-        const fileName = file.name.toLowerCase();
-        if (!fileName.endsWith('.zip') && !fileName.endsWith('.elpx')) {
-            showError('errors.invalidFile');
-            return;
-        }
+    function track(position, replace = false) {
+        state.position = position;
+        const value = { generation: state.generation, position };
+        if (replace) history.replaceState(value, '');
+        else history.pushState(value, '');
+    }
 
+    async function openCourse(source, initial, restored = false) {
+        const replay = state.source === source;
+        const generation = replay ? state.generation : ++state.generation;
+        const { file, legacy, url } = source;
         try {
             hideError();
-            showLoading(i18n.t('loading.initializing'));
-
-            // Ensure Service Worker is ready
-            if (!state.serviceWorkerReady) {
-                updateLoadingText(i18n.t('loading.registeringSW'));
-                await registerServiceWorker();
+            showLoading(i18n.t('loading.loadingContent'));
+            const [entries, child] = await Promise.all([
+                file ? decode(file) : new Map(Object.entries(legacy)),
+                playerScript()
+            ]);
+            if (generation !== state.generation) return;
+            const input = identify(entries, config.validateExeContent);
+            const params = new URLSearchParams(location.search);
+            const search = new URLSearchParams();
+            for (const key of ['q', 'nav', 'exe-presentation']) {
+                if (params.has(key)) search.set(key, params.get(key));
             }
-
-            // Clear any previous content
-            await clearServiceWorkerContent();
-
-            // Extract ZIP contents
-            const files = await extractZipContents(file);
-
-            if (Object.keys(files).length === 0) {
-                throw new Error('errors.emptyZip');
-            }
-
-            // Validate eXeLearning content (if enabled)
-            if (config.validateExeContent && !isValidExeContent(files)) {
-                throw new Error('errors.notExeContent');
-            }
-
-            // Check if index.html exists
-            if (!files['index.html']) {
-                console.warn('[App] No index.html found. Available files:', Object.keys(files).slice(0, 10));
-
-                // Try to find any HTML file
-                const htmlFile = Object.keys(files).find(f =>
-                    f.endsWith('.html') || f.endsWith('.htm')
-                );
-
-                if (!htmlFile) {
-                    throw new Error('errors.noHtmlFiles');
-                }
-
-                console.log(`[App] Using ${htmlFile} as entry point`);
-            }
-
-            updateLoadingText(i18n.t('loading.loadingContent'));
-
-            // Send content to Service Worker
-            const result = await sendContentToServiceWorker(files);
-
-            // Store package name
-            state.currentPackageName = file.name;
-
-            // Small delay to ensure SW is ready to serve
-            await new Promise(resolve => setTimeout(resolve, 200));
-
-            // Show the viewer
+            const position = initial || { path: input.indexEntry, search: search.toString() };
+            state.viewer?.close();
+            state.viewer = mount(elements.contentFrame, { ...input, bytes: file, filename: file?.name }, {
+                initial: position, child, teacher: isTeacherModeEnabled(),
+                retryLabel: i18n.t('errors.retryPage'),
+                openExternal: config.openExternalLinksInNewWindow,
+                onNavigate: next => {
+                    if (state.viewer.navigate(next)) track(next);
+                },
+                onMissing: () => showStorageWarning('errors.resourceMissing')
+            });
+            state.source = source;
+            state.contentFromUrl = url || null;
+            state.isRestoredContent = restored;
+            state.currentPackageName = file?.name || i18n.t('navbar.restoredContent');
+            if (!replay && !config.embedMode) history.replaceState({ welcome: true }, '');
+            track(position, replay || config.embedMode);
             showViewer();
-
-            // Show storage warning after viewer is visible (content is in memory but won't persist)
-            if (result.storageError === 'QUOTA_EXCEEDED') {
-                console.error('[App] Storage quota exceeded');
-                showStorageWarning('errors.storageQuotaExceeded');
-            } else if (result.storageError) {
-                console.error('[App] Storage error:', result.storageError);
-                showStorageWarning('errors.storageError');
-            } else if (result.storageWarning) {
-                console.warn('[App] Storage warning:', result.storageWarning);
+            if (!restored && !config.embedMode && !initial) {
+                navigator.storage?.persist?.().catch(() => {});
+                try {
+                    await savedCourse(getBasePath(), file);
+                } catch (error) {
+                    if (generation !== state.generation) return;
+                    showStorageWarning(error.name === 'QuotaExceededError'
+                        ? 'errors.storageQuotaExceeded' : 'errors.storageError');
+                }
             }
-
         } catch (error) {
-            console.error('[App] Error processing file:', error);
-
-            // Check for fflate error (not a valid ZIP file)
-            if (error.message && (error.message.includes('central directory') ||
-                    error.message.includes('invalid zip data'))) {
-                showError('errors.notAZipFile');
-            } else {
-                showErrorFor(error, 'errors.processingFailed');
-            }
-            hideLoading();
+            if (generation !== state.generation) return;
+            showErrorFor(error, 'errors.processingFailed');
         }
     }
 
@@ -1417,12 +962,6 @@
      * Show the content viewer
      */
     function showViewer() {
-        const basePath = getBasePath();
-
-        // Set up the iframe URL
-        const viewerUrl = withPresentationParam(withTeacherParam(basePath + 'viewer/index.html'));
-        console.log('[App] Loading viewer URL:', viewerUrl);
-
         // Update UI
         elements.welcomeScreen.classList.add('d-none');
         elements.viewerContainer.classList.remove('d-none');
@@ -1452,44 +991,13 @@
             elements.btnLoadNew.classList.remove('d-none');
         }
 
-        // Set up history states: first mark current state as welcome, then push viewer state
-        const welcomeState = { isWelcome: true };
-        const viewerState = { iframePath: 'index.html', isViewer: true };
-
-        if (config.embedMode) {
-            // No welcome screen to go back to: going back leaves the embed
-            history.replaceState(viewerState, '', window.location.pathname + window.location.search);
-        } else {
-            // Replace current state with welcome state (so going back returns here)
-            history.replaceState(welcomeState, '', window.location.pathname + window.location.search);
-            // Push the viewer state
-            history.pushState(viewerState, '', window.location.pathname + window.location.search);
-        }
-
-        // Increment counter to ignore the upcoming iframe load event
-        state.historyNavigationCount++;
-
-        // Load the content in the iframe
-        elements.contentFrame.src = viewerUrl;
-
         hideLoading();
     }
 
-    /**
-     * Reset the application to initial state
-     */
-    async function resetApplication() {
-        // Clear Service Worker content
-        await clearServiceWorkerContent();
-
-        // Reset state
-        state.currentPackageName = null;
-        state.contentFromUrl = null;
-        state.isRestoredContent = false;
-
-        // Clear iframe
-        elements.contentFrame.src = 'about:blank';
-
+    function closeViewer() {
+        state.viewer?.close();
+        state.viewer = null;
+        state.position = null;
         // Reset UI
         elements.viewerContainer.classList.add('d-none');
         elements.topNavbar.classList.add('d-none');
@@ -1548,15 +1056,8 @@
     function showError(key) {
         // Embed mode has no interface to act on detailed load errors (or hints
         // such as "drag it here"): show a plain message, except for the ones
-        // addressed to whoever set up the deployment or the link,
-        // and the ones about the browser rather than the URL
-        const setupErrors = [
-            'errors.embedNoUrl',
-            'errors.secureContextRequired',
-            'errors.swNotSupported',
-            'errors.swSecureContext'
-        ];
-        if (config.embedMode && !setupErrors.includes(key)) {
+        // addressed to whoever set up the deployment or the link.
+        if (config.embedMode && key !== 'errors.embedNoUrl') {
             key = 'errors.contentLoadFailed';
         }
         elements.errorMessage.textContent = i18n.t(key);
@@ -1583,10 +1084,6 @@
      * Show a non-fatal storage warning banner (visible during viewer mode)
      */
     function showStorageWarning(key) {
-        // Embed mode never restores content, so "will not be restored" does not apply
-        if (config.embedMode) {
-            return;
-        }
         state.currentStorageWarningKey = key;
         elements.storageWarningMessage.textContent = i18n.t(key);
         elements.storageWarningBanner.classList.remove('d-none');
@@ -1654,9 +1151,8 @@
         elements.fileInput.addEventListener('change', (event) => {
             const file = event.target.files[0];
             if (file) {
-                // Reset URL source since this is a local file
-                state.contentFromUrl = null;
-                processFile(file);
+                openCourse({ file });
+                event.target.value = '';
             }
         });
 
@@ -1680,9 +1176,7 @@
 
             const files = event.dataTransfer.files;
             if (files.length > 0) {
-                // Reset URL source since this is a local file
-                state.contentFromUrl = null;
-                processFile(files[0]);
+                openCourse({ file: files[0] });
             }
         });
 
@@ -1885,24 +1379,11 @@
             return;
         }
 
-        // Get the direct download URL
-        const downloadUrl = convertToDirectDownloadUrl(state.contentFromUrl);
-
-        // Create a temporary link and click it to trigger the download
         const link = document.createElement('a');
-        link.href = downloadUrl;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-
-        // Try to extract filename for the download attribute
-        const filename = extractFilename(state.contentFromUrl);
-        if (filename) {
-            link.download = filename;
-        }
-
-        document.body.appendChild(link);
+        link.href = URL.createObjectURL(state.source.file);
+        link.download = state.source.file.name;
         link.click();
-        document.body.removeChild(link);
+        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
     }
 
     /**
@@ -1995,133 +1476,71 @@
         }
     }
 
-    /**
-     * Open the content in a new window/tab
-     */
+    // Send one snapshot to the exact same-origin shell, even when IndexedDB is unavailable.
     function openInNewWindow() {
-        const contentUrl = elements.contentFrame.src;
-        if (contentUrl && contentUrl !== 'about:blank') {
-            window.open(contentUrl, '_blank');
+        const url = new URL(location.href);
+        url.hash = 'detached';
+        const tab = window.open(url, '_blank');
+        if (!tab) return;
+        const { source, position } = state;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 15000);
+        window.addEventListener('message', event => {
+            if (event.origin !== location.origin || event.source !== tab || event.data !== 'viewer-ready') return;
+            clearTimeout(timer);
+            controller.abort();
+            tab.postMessage({ source, position }, location.origin);
+        }, { signal: controller.signal });
+    }
+
+    function receiveCourse() {
+        const parent = window.opener;
+        if (!parent) return showError('errors.processingFailed');
+        const timer = setTimeout(() => {
+            window.removeEventListener('message', receive);
+            showError('errors.processingFailed');
+        }, 15000);
+        function receive(event) {
+            if (event.source !== parent || event.origin !== location.origin || !event.data?.source) return;
+            clearTimeout(timer);
+            window.removeEventListener('message', receive);
+            window.opener = null;
+            openCourse(event.data.source, event.data.position);
+        }
+        window.addEventListener('message', receive);
+        parent.postMessage('viewer-ready', location.origin);
+    }
+
+    function resetApplication() {
+        state.generation++;
+        state.source = null;
+        state.contentFromUrl = null;
+        state.currentPackageName = null;
+        state.isRestoredContent = false;
+        closeViewer();
+        history.replaceState({ welcome: true }, '');
+        if (location.hash !== '#detached') {
+            savedCourse(getBasePath(), null).catch(() => showError('errors.clearFailed'));
         }
     }
 
-    /**
-     * Get the relative path from the iframe URL (relative to /viewer/), with its query string
-     * so that going back or forward keeps the parameters the package carries in its links
-     * (exe-presentation, nav, exe-teacher)
-     * @param {string} url - The full iframe URL
-     * @returns {string} The relative path within the viewer
-     */
-    function getIframeRelativePath(url) {
-        try {
-            const urlObj = new URL(url);
-            const pathname = urlObj.pathname;
-            const viewerPrefix = getBasePath() + 'viewer/';
-            if (urlObj.origin === window.location.origin && pathname.startsWith(viewerPrefix)) {
-                return (pathname.substring(viewerPrefix.length) || 'index.html') + urlObj.search;
+    function handlePopState({ state: entry }) {
+        if (entry?.welcome || entry?.generation !== state.generation) {
+            closeViewer();
+        } else if (entry.position && state.source) {
+            if (!state.viewer) {
+                openCourse(state.source, entry.position, state.isRestoredContent);
+            } else {
+                if (state.viewer.navigate(entry.position)) state.position = entry.position;
             }
-            return 'index.html';
-        } catch (e) {
-            return 'index.html';
         }
-    }
-
-    /**
-     * Handle navigation within the iframe and update browser history
-     */
-    function handleIframeNavigation() {
-        // If we're in the middle of a history navigation, decrement counter and skip
-        if (state.historyNavigationCount > 0) {
-            state.historyNavigationCount--;
-            console.log('[App] Skipping history update (history navigation pending:', state.historyNavigationCount, ')');
-            return;
-        }
-
-        try {
-            const iframeSrc = elements.contentFrame.contentWindow?.location.href;
-            if (!iframeSrc || iframeSrc === 'about:blank') {
-                return;
-            }
-
-            const relativePath = getIframeRelativePath(iframeSrc);
-            const currentState = history.state;
-
-            // Update history state to track current iframe path
-            // Use replaceState because the iframe navigation already added a history entry
-            if (!currentState || !currentState.isViewer || currentState.iframePath !== relativePath) {
-                const newState = {
-                    iframePath: relativePath,
-                    isViewer: true
-                };
-                history.replaceState(newState, '', window.location.pathname + window.location.search);
-                console.log('[App] History state replaced:', relativePath);
-            }
-        } catch (e) {
-            // Cross-origin or other access errors - ignore silently
-            console.warn('[App] Could not access iframe location:', e.message);
-        }
-    }
-
-    /**
-     * Handle browser back/forward navigation
-     */
-    function handlePopState(event) {
-        const historyState = event.state;
-
-        // If we have a viewer state with an iframe path, navigate the iframe
-        if (historyState && historyState.isViewer && historyState.iframePath) {
-            // Make sure viewer is visible
-            if (elements.viewerContainer.classList.contains('d-none')) {
-                elements.welcomeScreen.classList.add('d-none');
-                elements.viewerContainer.classList.remove('d-none');
-                if (!state.fullscreenMode) {
-                    elements.topNavbar.classList.remove('d-none');
-                    elements.btnNewWindow.classList.remove('d-none');
-                    elements.btnLoadNew.classList.remove('d-none');
-                    updateShareButtonVisibility();
-                    updateDownloadButtonVisibility();
-                }
-            }
-            // Increment counter to ignore the upcoming iframe load event
-            state.historyNavigationCount++;
-            const basePath = getBasePath();
-            const targetUrl = withPresentationParam(withTeacherParam(basePath + 'viewer/' + historyState.iframePath));
-            console.log('[App] Navigating iframe to:', targetUrl);
-            elements.contentFrame.src = targetUrl;
-        } else if (historyState && historyState.isWelcome) {
-            // Going back to welcome screen
-            console.log('[App] Returning to welcome screen');
-            showWelcomeScreen();
-        } else if (!historyState && !elements.viewerContainer.classList.contains('d-none')) {
-            // No state but viewer is visible - going back before the app started
-            console.log('[App] No history state, returning to welcome screen');
-            showWelcomeScreen();
-        }
-    }
-
-    /**
-     * Show welcome screen (used when navigating back in history)
-     */
-    function showWelcomeScreen() {
-        elements.viewerContainer.classList.add('d-none');
-        elements.topNavbar.classList.add('d-none');
-        elements.btnDownload.classList.add('d-none');
-        elements.btnShare.classList.add('d-none');
-        elements.btnNewWindow.classList.add('d-none');
-        elements.btnLoadNew.classList.add('d-none');
-        elements.welcomeScreen.classList.remove('d-none');
-        hideStorageWarning();
-        // Don't change iframe.src here - it would invalidate forward history
     }
 
     /**
      * Set up iframe navigation tracking
      */
     function setupIframeHistoryTracking() {
-        // Listen for iframe load events to track navigation
         elements.contentFrame.addEventListener('load', () => {
-            // Small delay to ensure the iframe URL is updated
-            setTimeout(handleIframeNavigation, 50);
             // Presentation mode: let the keys reach the content without clicking it first,
             // unless the user is working in eXeViewer's own interface (a hidden element
             // does not count) or, when embedded, in the host page. Not when the viewer is
@@ -2146,7 +1565,6 @@
     async function init() {
         console.log('[App] Initializing eXeViewer...');
         console.log('[App] Base path:', getBasePath());
-        console.log('[App] Secure context:', isSecureContext());
 
         // Initialize DOM elements
         initElements();
@@ -2179,21 +1597,10 @@
             showLoading(i18n.t('loading.loadingContent'));
         }
 
-        // Check for secure context
-        if (!isSecureContext()) {
-            console.warn('[App] Not in a secure context. Service Workers may not work.');
-            showError('errors.secureContextRequired');
-            return;
-        }
-
-        // Register Service Worker in background
-        try {
-            await registerServiceWorker();
-            console.log('[App] Application ready');
-        } catch (error) {
-            console.warn('[App] Service Worker registration deferred:', error.message);
-            // Will try again when a file is selected
-        }
+        const installation = registerServiceWorker().catch(error => {
+            console.warn('[App] Offline installation unavailable:', error.message);
+        });
+        if (config.embedMode) await installation;
 
         // Check for URL parameter and auto-load if present
         const urlParams = new URLSearchParams(window.location.search);
@@ -2204,48 +1611,21 @@
             document.body.classList.add('fullscreen-mode');
         }
 
-        if (urlParams.get('url')) {
+        if (!config.embedMode && location.hash === '#detached') {
+            receiveCourse();
+        } else if (urlParams.get('url')) {
             await checkUrlParameter();
         } else if (config.embedMode) {
             // Embed mode only shows ?url= content, never a restored package
             showError('errors.embedNoUrl');
         } else if (config.autoRestoreContent) {
-            // Check for saved content in IndexedDB
-            await checkSavedContent();
+            try {
+                const source = await savedCourse(getBasePath());
+                if (source && state.generation === 0) await openCourse(source, undefined, true);
+            } catch (error) {
+                console.warn('[App] Browser storage unavailable:', error.message);
+            }
         }
-    }
-
-    /**
-     * Check if there's saved content in the Service Worker and display it
-     */
-    async function checkSavedContent() {
-        if (!state.serviceWorkerReady || !isControlledByOwnWorker()) {
-            return;
-        }
-
-        return new Promise((resolve) => {
-            const messageChannel = new MessageChannel();
-
-            messageChannel.port1.onmessage = (event) => {
-                const { type, ready, fileCount } = event.data || {};
-
-                if (type === 'STATUS' && ready && fileCount > 0) {
-                    console.log(`[App] Restored content found: ${fileCount} files`);
-                    state.currentPackageName = i18n.t('navbar.restoredContent');
-                    state.isRestoredContent = true;
-                    showViewer();
-                }
-                resolve();
-            };
-
-            navigator.serviceWorker.controller.postMessage(
-                { type: 'GET_STATUS' },
-                [messageChannel.port2]
-            );
-
-            // Timeout after 1 second
-            setTimeout(resolve, 1000);
-        });
     }
 
     /**

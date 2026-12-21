@@ -1,0 +1,11 @@
+{
+  "revision": "153c82e92849002ed0c6e60c3213511f5eced329",
+  "sha256": {
+    "LICENSE": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
+    "package-reader.min.js": "2a4090b508318c58ae6891644c2257c8c2ecbb176c535e705921d2340d37db72",
+    "exe-external-media-host.min.js": "67f47f5d932a812088a23d6a01f895d6c5542c847f57756efbaee201a697a758",
+    "exe-external-media-child.min.js": "47ffdde5ff2d6333e921103d9cf9ad031712d16eeb147e0a223d122308816177",
+    "exe-external-media.manifest.json": "edfdf8700a82fbc1b588227dc8328d8204c824f3d569d5f03af9cd130dc6e86d",
+    "verify.mjs": "d05cefa0c462a774cb3eff49b29a455d5b23a528379082e4125cba73356dc216"
+  }
+}

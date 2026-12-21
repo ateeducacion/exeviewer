@@ -8,7 +8,7 @@ View eXeLearning content packages directly in your browser.
 
 eXeViewer is a client-side web application that lets you view content exported from [eXeLearning](https://exelearning.net/) without needing your own web hosting.
 
-The application runs entirely in your browser. When you load a file from your device, nothing is uploaded to any server. The content is extracted in memory and displayed using a Service Worker.
+eXeViewer opens the file in your browser and saves a local copy for offline use when storage is available. Course and theme scripts run inside an isolated frame. They can still contact other sites.
 
 ## Features
 
@@ -17,7 +17,7 @@ The application runs entirely in your browser. When you load a file from your de
 - Support for shared links from Nextcloud, ownCloud and Dropbox
 - Google Drive support
 - Generate shareable links when viewing URL-loaded content
-- In-memory extraction (no files written to disk)
+- Background extraction and recovery of the last course from IndexedDB
 - Full navigation support for HTML, CSS, JavaScript, images, and media
 - Responsive interface
 - Dark mode (follows system preference)
@@ -32,7 +32,7 @@ The application runs entirely in your browser. When you load a file from your de
 2. Drag and drop a `.zip` or `.elpx` file onto the drop zone, or click "Browse Files" to select one
 3. The content will be extracted and displayed
 
-The file never leaves your device. All processing happens in your browser.
+The viewer processes the archive locally. External videos and links to other sites need a network connection.
 
 ### Loading content from a URL
 
@@ -74,7 +74,7 @@ If you need an alternative — for example, if the built-in proxy is unavailable
 ### Downloading and sharing content
 
 When you load content from a URL, two buttons appear in the top bar:
-- **Download**: Downloads the original file (.zip or .elpx) from the source URL
+- **Download**: Saves the original .zip or .elpx already loaded from the URL
 - **Share**: Generates a direct link that anyone can use to view the content through eXeViewer
 
 **This solves a common problem**: many eXeLearning users create content but don’t have a place to publish it. With eXeViewer:
@@ -171,7 +171,7 @@ Variables not set in `.env` keep their default values. You only need to include 
 
 #### HTTPS
 
-**HTTPS is required.** The Service Worker (the core mechanism that serves extracted ZIP content) will not register on non-secure origins. This is a browser security restriction, not an eXeViewer limitation. The only exception is `localhost`, which works without HTTPS for local development.
+Serve eXeViewer over HTTPS or use `localhost` for development. Installation and offline startup rely on the service worker. Local file rendering also works with service workers disabled.
 
 For production deployments, ensure TLS is terminated before reaching the browser. The most common approach is a reverse proxy in front of the container (Nginx, Traefik, Caddy, etc.), but cloud load balancers or any other TLS termination point work equally well.
 
@@ -249,19 +249,30 @@ Firefox doesn't support PWA installation natively. Use the [PWAs for Firefox](ht
 
 ## For developers
 
+### Reader distribution and checks
+
+The application ships with its reader. You only need the matching eXeLearning checkout to update the files. Build the two bundles in the checkout and commit the reviewed output there first. Sync reads the exact Git revision. The offline check compares every distributed file with `scripts/reader-lock.json` and runs the media verifier. Supply a checkout to also compare the files with that revision.
+
+```sh
+(cd ../exelearning && bun run bundle:external-media && bun scripts/build-package-reader.ts)
+npm run sync:reader -- ../exelearning
+npm run verify:reader -- ../exelearning
+npm run verify:reader
+```
+
+The tests use Node, Python 3's standard library for small ZIP fixtures and Playwright. After `npm ci --ignore-scripts` and `npx --no-install playwright install chromium firefox webkit`, run `npm test`, `BROWSER=firefox npm test` and `BROWSER=webkit npm test`. The tests serve the app under a subdirectory and block service workers to exercise independent rendering.
+
 ### How it works and how to configure it
 
-1. **Service Worker** (`sw.js`): Handles two functions:
-   - Caches the application shell for offline use.
-   - Intercepts requests to `/viewer/*` and serves extracted ZIP content from memory.
+1. The service worker (`sw.js`) installs and updates the app shell. Course pages never become server routes.
 
-2. **ZIP processing** (`js/app.js` + `js/zip.worker.js`): Uses fflate in a Web Worker to extract content in a background thread without blocking the UI. Files are sent to the Service Worker as ArrayBuffers using Transferable objects (zero-copy transfer).
+2. `js/zip.worker.js` uses the eXeLearning package reader to extract up to 250 MiB compressed, 500 MiB expanded and 5,000 files. Low-memory devices may run out of resources before reaching these limits.
 
-3. **Content display**: An iframe loads `/viewer/index.html`. The Service Worker intercepts this request and serves the corresponding file from the extracted content.
+3. `js/course.js` mounts exported HTML in an opaque sandbox. Icons, MathJax extensions and fonts come from the package. The app owns history and detached tabs. The shared media player keeps supported videos in their original slots.
 
 4. **URL handling**: For cloud service links, the application transforms share URLs into direct download URLs before fetching.
 
-5. **Content persistence**: Extracted content is stored in IndexedDB and automatically restored on page reload. The application also requests persistent storage from the browser to reduce the risk of it evicting the data under storage pressure. This behavior can be disabled in `js/config.js`:
+5. IndexedDB keeps one original archive per installation. Older expanded entries remain readable until you clear or replace the course. Those entries have no original archive to download. If saving fails, the current course stays open with a warning. Set the following option in `js/config.js` to turn off automatic restoration.
    ```javascript
    window.exeViewerConfig = {
        autoRestoreContent: false
@@ -275,7 +286,7 @@ Firefox doesn't support PWA installation natively. Use the [PWAs for Firefox](ht
    };
    ```
 
-7. **Content validation**: By default, the application validates that ZIP files contain eXeLearning content before displaying them. It recognizes both legacy exports (eXeLearning 2.x) and modern exports (eXeLearning 3.x). This validation can be disabled in `js/config.js`:
+7. By default the viewer checks the structure of legacy and modern eXeLearning web exports. Use this option for a generic HTML ZIP. For an older editable `.elp` project, export a website in eXeLearning first.
    ```javascript
    window.exeViewerConfig = {
        validateExeContent: false
@@ -379,6 +390,7 @@ exeviewer/
 ├── js/
 │   ├── app.js              # Main application logic
 │   ├── config.js           # Deployment configuration (overrides defaults in app.js)
+│   ├── course.js           # Reader lifecycle and storage
 │   ├── i18n.js             # Internationalization module
 │   └── zip.worker.js       # Web Worker for ZIP extraction
 ├── lang/
@@ -388,7 +400,7 @@ exeviewer/
 ├── vendor/                 # Third-party libraries
 │   ├── bootstrap/          # Bootstrap 5.3.2
 │   ├── bootstrap-icons/    # Bootstrap Icons 1.11.1
-│   └── fflate/             # fflate 0.8.2
+│   └── exelearning/        # PackageReader + External Media
 └── scripts/
     └── generate-icons.js   # Icon generation script (requires Node.js + sharp)
 ```
@@ -409,7 +421,8 @@ You should have received a copy of the GNU Affero General Public License along w
 
 - [Bootstrap](https://getbootstrap.com/) v5.3.2 - Copyright 2011-2023 The Bootstrap Authors - MIT License
 - [Bootstrap Icons](https://icons.getbootstrap.com/) v1.11.1 - Copyright 2019-2023 The Bootstrap Authors - MIT License
-- [fflate](https://github.com/101arrowz/fflate) v0.8.2 - Copyright 2020 Arjun Barrett - MIT License
+- [eXeLearning](https://github.com/exelearning/exelearning) — PackageReader & External Media (AGPL-3.0)
+- [fflate](https://github.com/101arrowz/fflate) v0.8.4 - Copyright 2026 Arjun Barrett - MIT License
 
 ### Related projects
 
