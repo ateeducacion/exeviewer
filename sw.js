@@ -3,16 +3,16 @@
  * Installs the application shell. Course requests and storage belong to the viewer.
  */
 
-// Keep in sync with the version in package.json. The cache name derives from it,
-// so bumping this is what makes `activate` purge the previous release's cache.
+// Release updates and reader syncs each invalidate the shell.
 const SW_VERSION = '4.0.6';
+const READER_REVISION = '332ab362000c28cbafd77d6fc48ce9ec8faafcf0';
 
 // The cache name also carries the scope path, so several installations on the
 // same origin (e.g. `/` and `/exeviewer/`) never share or delete each other's
 // cache. Versions never contain '/', and scope paths always start with it.
 const CACHE_PREFIX = 'exeviewer-v';
 const SCOPE_PATH = new URL(self.registration.scope).pathname;
-const CACHE_NAME = `${CACHE_PREFIX}${SW_VERSION}-reader-${SCOPE_PATH}`;
+const CACHE_NAME = `${CACHE_PREFIX}${SW_VERSION}-reader-${READER_REVISION}-${SCOPE_PATH}`;
 
 // Files to cache for offline use (app shell)
 const APP_SHELL_FILES = [

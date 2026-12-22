@@ -54,11 +54,10 @@ await once(server, 'listening');
 const base = 'http://127.0.0.1:' + server.address().port + prefix;
 after(() => server.close());
 const engine = playwright[process.env.BROWSER || 'chromium'];
-const browser = await engine.launch();
-after(() => browser.close());
 
 async function open(t, query = '', config = {}, storageError) {
-    const context = await browser.newContext({ locale: 'en', serviceWorkers: 'block' });
+    // WebKit needs a disk-backed profile to store File objects in IndexedDB.
+    const context = await engine.launchPersistentContext('', { locale: 'en', serviceWorkers: 'block' });
     t.after(() => context.close());
     const errors = [];
     context.on('weberror', err => errors.push(err.error().message));
@@ -142,6 +141,55 @@ test('detaches an independent course without browser storage and replaces it in 
     await isolated(tab, '#lesson');
 });
 
+test('reloading a detached course opens the saved one instead of an error', async t => {
+    const page = await open(t);
+    await upload(page, simple, 'modern.elpx');
+    await isolated(page, '#modern');
+    const [tab] = await Promise.all([page.waitForEvent('popup'), page.locator('#btnNewWindow').click()]);
+    await isolated(tab, '#modern');
+    const courseId = await tab.evaluate(() => history.state.courseId);
+    assert.ok(courseId);
+    await tab.reload();
+    await isolated(tab, '#modern');
+    assert.equal(await tab.evaluate(() => history.state.courseId), courseId);
+    assert.equal(await tab.locator('#errorAlert').isVisible(), false);
+
+    // The main window has another course now. The detached one is not kept: never show a different one.
+    await page.locator('#btnLoadNew').click();
+    await page.locator('#btnConfirmExit').click();
+    await page.locator('#dropZone').waitFor();
+    await upload(page, course);
+    await isolated(page, '#start');
+    await page.waitForFunction(async scope => {
+        const { savedCourse } = await import('./js/course.js');
+        return (await savedCourse(scope))?.id === history.state.courseId;
+    }, prefix);
+    assert.notEqual(await page.evaluate(() => history.state.courseId), courseId);
+    await tab.reload();
+    await tab.waitForFunction(() => history.state?.welcome);
+    await tab.locator('#dropZone').waitFor();
+    assert.equal(await tab.locator('#contentFrame').isVisible(), false);
+});
+
+test('keeps what a page stored for the next one, and forgets it with the next course', async t => {
+    const page = await open(t, '', { validateExeContent: false });
+    const show = "<script>document.body.dataset.seen = String(localStorage.getItem('done'))</script>";
+    const pages = archive({
+        'index.html': '<head></head><body id="one"><script>localStorage.setItem("done", "yes")</script><a href="two.html">Next</a></body>',
+        'two.html': '<head></head><body id="two">' + show + '</body>'
+    });
+    await upload(page, pages);
+    await content(page).getByText('Next').click();
+    await isolated(page, '#two');
+    assert.equal(await content(page).locator('#two').getAttribute('data-seen'), 'yes');
+    await page.locator('#btnLoadNew').click();
+    await page.locator('#btnConfirmExit').click();
+    await page.locator('#dropZone').waitFor();
+    await upload(page, archive({ 'index.html': '<head></head><body id="other">' + show + '</body>' }));
+    await isolated(page, '#other');
+    assert.equal(await content(page).locator('#other').getAttribute('data-seen'), 'null');
+});
+
 test('reports invalid packages, then handles drag and drop and an unavailable resource', async t => {
     const page = await open(t, '', { validateExeContent: false });
     await upload(page, Buffer.from('not a package'));
@@ -163,13 +211,31 @@ test('reports invalid packages, then handles drag and drop and an unavailable re
     await isolated(page, '#intro');
 });
 
+test('still reads an original archive saved without an import id', async t => {
+    const page = await open(t);
+    await page.evaluate(async ({ scope, bytes }) => {
+        const { savedCourse } = await import('./js/course.js');
+        await savedCourse(scope, new File([new Uint8Array(bytes)], 'previous.elpx'));
+    }, { scope: prefix, bytes: [...simple] });
+    await page.reload();
+    await isolated(page, '#modern');
+});
+
 test('reads an old expanded course offline and saves one original on replacement', async t => {
     const context = await engine.launchPersistentContext('', { locale: 'en' });
     t.after(() => context.close());
     const page = await context.newPage();
     page.setDefaultTimeout(15000);
+    const previous = 'exeviewer-v4.0.6-reader-';
+    await page.goto(base + 'css/styles.css');
+    await page.evaluate(async keys => {
+        for (const key of keys) await caches.open(key);
+    }, [previous + prefix, previous + '/other/']);
     await page.goto(base);
     await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+    const cachesLeft = await page.evaluate(() => caches.keys());
+    assert(!cachesLeft.includes(previous + prefix));
+    assert(cachesLeft.includes(previous + '/other/'));
     await page.evaluate(entries => new Promise((resolve, reject) => {
         const request = indexedDB.open('exeviewer-content', 1);
         request.onupgradeneeded = () => request.result.createObjectStore('files');
@@ -199,7 +265,7 @@ test('reads an old expanded course offline and saves one original on replacement
             const files = db.transaction('files').objectStore('files');
             const saved = files.get('course:' + scope);
             const count = files.count();
-            count.onsuccess = () => resolve(count.result === 1 && saved.result?.name === 'modern.elpx');
+            count.onsuccess = () => resolve(count.result === 1 && saved.result?.file.name === 'modern.elpx');
             db.close();
         };
     }), prefix);

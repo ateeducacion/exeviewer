@@ -47,7 +47,7 @@ export function identify(files, validate) {
 }
 
 // Reuse the v1 database so an update can still open the previous extracted-only course.
-export function savedCourse(scope, file) {
+export function savedCourse(scope, course) {
     return new Promise((resolve, reject) => {
         const request = indexedDB.open('exeviewer-content', 1);
         request.onupgradeneeded = () => request.result.createObjectStore('files');
@@ -55,25 +55,26 @@ export function savedCourse(scope, file) {
         request.onsuccess = () => {
             const db = request.result;
             const key = 'course:' + scope;
-            const transaction = db.transaction('files', file === undefined ? 'readonly' : 'readwrite');
+            const transaction = db.transaction('files', course === undefined ? 'readonly' : 'readwrite');
             const store = transaction.objectStore('files');
             let result;
             transaction.oncomplete = () => resolve(result);
             transaction.onabort = () => reject(transaction.error);
-            if (file === undefined) {
+            if (course === undefined) {
                 const current = store.get(key);
                 current.onsuccess = () => {
-                    if (current.result) result = { file: current.result };
+                    if (current.result instanceof File) result = { file: current.result, id: 'previous-file' };
+                    else if (current.result) result = current.result;
                     else {
                         const previous = store.get('content');
                         previous.onsuccess = () => {
-                            if (previous.result) result = { legacy: previous.result };
+                            if (previous.result) result = { legacy: previous.result, id: 'legacy' };
                         };
                     }
                 };
             } else {
-                if (file === null) store.delete(key);
-                else store.put(file, key);
+                if (course === null) store.delete(key);
+                else store.put(course, key);
                 store.delete('content');
                 store.delete('options');
             }
@@ -92,29 +93,24 @@ export async function playerScript() {
 export function mount(frame, input, options) {
     frame.setAttribute('sandbox', PREVIEW_SANDBOX);
     const container = frame.parentElement;
-    let dispose, media, current;
+    const media = window.exeExternalMediaHost.attach(frame, { inline: true, policy: { strict: true } });
+    let dispose;
 
-    // Set src while detached. A live frame would add a second browser history entry.
+    // The reader replaces the page in the same window: no history entry of its own, and the
+    // course keeps what an earlier page stored. A page that cannot be shown changes nothing.
     function navigate(position) {
-        media?.detach();
-        frame.remove();
         try {
             if (dispose) dispose.navigate(position);
             else dispose = renderPackage(frame, input, options);
-            current = position;
+            return true;
         } catch (error) {
-            if (!current) {
-                frame.removeAttribute('src');
+            if (!dispose) {
+                media.detach();
                 throw error;
             }
-            // Recreate the previous document. Its bootstrap can only be used once.
-            dispose.navigate(current);
             options.onMissing();
-        } finally {
-            container.append(frame);
+            return false;
         }
-        media = window.exeExternalMediaHost.attach(frame, { inline: true, policy: { strict: true } });
-        return current === position;
     }
     navigate(options.initial);
     return {

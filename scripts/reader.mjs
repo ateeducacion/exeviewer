@@ -11,6 +11,7 @@ if (!['--check', '--sync'].includes(mode) || (mode === '--sync' && !checkout)) {
 }
 const target = fileURLToPath(new URL('../vendor/exelearning/', import.meta.url));
 const lock = new URL('./reader-lock.json', import.meta.url);
+const worker = new URL('../sw.js', import.meta.url);
 const media = 'public/app/common/exe_external_media/dist/';
 const files = [
     'LICENSE',
@@ -32,11 +33,13 @@ if (mode === '--sync') {
         sha256[name(file)] = hash(bytes);
     }
     for (const file of files) copyFileSync(join(checkout, file), join(target, name(file)));
+    writeFileSync(worker, readFileSync(worker, 'utf8').replace(/const READER_REVISION = '[a-f0-9]{40}'/, `const READER_REVISION = '${revision}'`));
     writeFileSync(lock, JSON.stringify({ revision, sha256 }, null, 2) + '\n');
 }
 
 const { revision: pin, sha256 } = JSON.parse(readFileSync(lock, 'utf8'));
 if (!/^[0-9a-f]{40}$/.test(pin) || (checkout && revision !== pin)) throw new Error('Expected core ' + pin);
+if (!readFileSync(worker, 'utf8').includes(`const READER_REVISION = '${pin}'`)) throw new Error('Stale shell cache version');
 for (const file of files) {
     const bytes = readFileSync(join(target, name(file)));
     if (hash(bytes) !== sha256[name(file)]) throw new Error('Distribution mismatch: ' + name(file));

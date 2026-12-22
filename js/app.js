@@ -901,7 +901,7 @@ import { decode, identify, mount, playerScript, savedCourse } from './course.js'
 
     function track(position, replace = false) {
         state.position = position;
-        const value = { generation: state.generation, position };
+        const value = { generation: state.generation, position, courseId: state.source.id };
         if (replace) history.replaceState(value, '');
         else history.pushState(value, '');
     }
@@ -935,6 +935,8 @@ import { decode, identify, mount, playerScript, savedCourse } from './course.js'
                 },
                 onMissing: () => showStorageWarning('errors.resourceMissing')
             });
+            // The archive can be replaced by another file with identical name, size and date.
+            source.id ??= crypto.getRandomValues(new Uint32Array(4)).join('-');
             state.source = source;
             state.contentFromUrl = url || null;
             state.isRestoredContent = restored;
@@ -945,7 +947,7 @@ import { decode, identify, mount, playerScript, savedCourse } from './course.js'
             if (!restored && !config.embedMode && !initial) {
                 navigator.storage?.persist?.().catch(() => {});
                 try {
-                    await savedCourse(getBasePath(), file);
+                    await savedCourse(getBasePath(), { file, id: source.id });
                 } catch (error) {
                     if (generation !== state.generation) return;
                     showStorageWarning(error.name === 'QuotaExceededError'
@@ -1495,7 +1497,6 @@ import { decode, identify, mount, playerScript, savedCourse } from './course.js'
 
     function receiveCourse() {
         const parent = window.opener;
-        if (!parent) return showError('errors.processingFailed');
         const timer = setTimeout(() => {
             window.removeEventListener('message', receive);
             showError('errors.processingFailed');
@@ -1611,7 +1612,8 @@ import { decode, identify, mount, playerScript, savedCourse } from './course.js'
             document.body.classList.add('fullscreen-mode');
         }
 
-        if (!config.embedMode && location.hash === '#detached') {
+        // Once it has its course the window lets go of its opener. A reload opens the saved one, if it is the same.
+        if (!config.embedMode && location.hash === '#detached' && window.opener) {
             receiveCourse();
         } else if (urlParams.get('url')) {
             await checkUrlParameter();
@@ -1621,7 +1623,13 @@ import { decode, identify, mount, playerScript, savedCourse } from './course.js'
         } else if (config.autoRestoreContent) {
             try {
                 const source = await savedCourse(getBasePath());
-                if (source && state.generation === 0) await openCourse(source, undefined, true);
+                if (!source || state.generation !== 0) return;
+                const detached = location.hash === '#detached';
+                if (detached && source.id !== history.state?.courseId) {
+                    history.replaceState({ welcome: true }, '');
+                    return;
+                }
+                await openCourse(source, detached ? history.state.position : undefined, true);
             } catch (error) {
                 console.warn('[App] Browser storage unavailable:', error.message);
             }

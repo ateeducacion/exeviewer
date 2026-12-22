@@ -272,7 +272,7 @@ The tests use Node, Python 3's standard library for small ZIP fixtures and Playw
 
 4. **URL handling**: For cloud service links, the application transforms share URLs into direct download URLs before fetching.
 
-5. IndexedDB keeps one original archive per installation. Older expanded entries remain readable until you clear or replace the course. Those entries have no original archive to download. If saving fails, the current course stays open with a warning. Set the following option in `js/config.js` to turn off automatic restoration.
+5. IndexedDB keeps one original archive per installation. A detached tab reloads its page only while that same import is still saved. Older expanded entries remain readable until you clear or replace the course. Those entries have no original archive to download. If saving fails, the current course stays open with a warning. Set the following option in `js/config.js` to turn off automatic restoration.
    ```javascript
    window.exeViewerConfig = {
        autoRestoreContent: false
