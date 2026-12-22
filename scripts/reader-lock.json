@@ -1,11 +1,11 @@
 {
-  "revision": "332ab362000c28cbafd77d6fc48ce9ec8faafcf0",
+  "revision": "2c898860fe048e2d1071ce689b7a1d7ba298a069",
   "sha256": {
     "LICENSE": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
-    "package-reader.min.js": "d60aa67360d9fb92a26d83080ee6e615aa14ad8ce2bc66cc5a0cec56ab2dbc5a",
-    "exe-external-media-host.min.js": "63ef120951c4445e1ef372c4efec9a04e43e433e06a4c92b01ff4a329acfeda5",
-    "exe-external-media-child.min.js": "be619bd1b4dce8f205de9a3f82f9e106cd67cdadd0a26ad6c8f7b7ff1c992b20",
-    "exe-external-media.manifest.json": "e8a42d715667078346b066f2c1101c8a6f01126ab20638a6d1ef8590178b31c9",
+    "package-reader.min.js": "e315c4fb21569ee82819962310c96879a2014ca5067e1bffbbbaac04c242db65",
+    "exe-external-media-host.min.js": "752772bf7cae1fae189f63a24f3a7bca0fe2c9ab2366da97455c4a61a58e6b5f",
+    "exe-external-media-child.min.js": "9ddd0d7260328e7365bd54d1ca966cb066a3e80a9392e6ff803891ddf21552da",
+    "exe-external-media.manifest.json": "a65e4645e9b6fb12e30d156c0fad015c7ec4a983688667da7bd173157aa00445",
     "verify.mjs": "d05cefa0c462a774cb3eff49b29a455d5b23a528379082e4125cba73356dc216"
   }
 }
