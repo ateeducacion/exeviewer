@@ -746,35 +746,7 @@ import { decode, identify, mount, playerScript, savedCourse } from './course.js'
                     const response = await fetch(proxyUrl, { method: 'GET', mode: 'cors', credentials: 'omit', signal: controller.signal });
                     clearTimeout(timer);
                     if (response.ok) {
-                        const contentLength = response.headers.get('Content-Length');
-                        const totalBytes = contentLength ? parseInt(contentLength, 10) : 0;
-
-                        if (response.body) {
-                            const reader = response.body.getReader();
-                            const chunks = [];
-                            let receivedBytes = 0;
-
-                            while (true) {
-                                const { done, value } = await reader.read();
-                                if (done) break;
-
-                                chunks.push(value);
-                                receivedBytes += value.length;
-
-                                const size = formatBytes(receivedBytes);
-                                if (totalBytes > 0) {
-                                    const percent = Math.round((receivedBytes / totalBytes) * 100);
-                                    updateLoadingText(`${i18n.t('loading.downloading')} ${percent}% (${size})`);
-                                } else {
-                                    updateLoadingText(`${i18n.t('loading.downloading')} ${size}`);
-                                }
-                            }
-
-                            blob = new Blob(chunks);
-                        } else {
-                            blob = await response.blob();
-                        }
-
+                        blob = await downloadBlob(response);
                         filename = extractFilename(url);
                         usedProxy = true;
                         githubProxySucceeded = true;
@@ -834,39 +806,7 @@ import { decode, identify, mount, playerScript, savedCourse } from './course.js'
                     throw new Error('errors.invalidFileType');
                 }
 
-                // Get content length for progress tracking
-                const contentLength = response.headers.get('Content-Length');
-                const totalBytes = contentLength ? parseInt(contentLength, 10) : 0;
-
-                if (response.body) {
-                    // Stream download with progress
-                    const reader = response.body.getReader();
-                    const chunks = [];
-                    let receivedBytes = 0;
-
-                    while (true) {
-                        const { done, value } = await reader.read();
-                        if (done) break;
-
-                        chunks.push(value);
-                        receivedBytes += value.length;
-
-                        // Update progress
-                        const size = formatBytes(receivedBytes);
-                        if (totalBytes > 0) {
-                            const percent = Math.round((receivedBytes / totalBytes) * 100);
-                            updateLoadingText(`${i18n.t('loading.downloading')} ${percent}% (${size})`);
-                        } else {
-                            updateLoadingText(`${i18n.t('loading.downloading')} ${size}`);
-                        }
-                    }
-
-                    // Combine chunks into blob
-                    blob = new Blob(chunks);
-                } else {
-                    // Fallback: streaming not available
-                    blob = await response.blob();
-                }
+                blob = await downloadBlob(response);
             }
 
             if (blob.size === 0) {
@@ -880,7 +820,7 @@ import { decode, identify, mount, playerScript, savedCourse } from './course.js'
 
             console.log(`[App] Downloaded ${filename} (${blob.size} bytes)${usedProxy ? ' via proxy' : ''}`);
 
-            if (generation === state.generation) await openCourse({ file, url: url.trim() });
+            if (generation === state.generation) await openCourse({ file, data: blob, url: url.trim() });
 
         } catch (error) {
             if (generation !== state.generation) return;
@@ -909,12 +849,12 @@ import { decode, identify, mount, playerScript, savedCourse } from './course.js'
     async function openCourse(source, initial, restored = false) {
         const replay = state.source === source;
         const generation = replay ? state.generation : ++state.generation;
-        const { file, legacy, url } = source;
+        const { file, data, legacy, url } = source;
         try {
             hideError();
             showLoading(i18n.t('loading.loadingContent'));
             const [entries, child] = await Promise.all([
-                file ? decode(file) : new Map(Object.entries(legacy)),
+                file ? decode(file, data) : new Map(Object.entries(legacy)),
                 playerScript()
             ]);
             if (generation !== state.generation) return;
@@ -1031,6 +971,23 @@ import { decode, identify, mount, playerScript, savedCourse } from './course.js'
         // Add loading state to input areas
         elements.dropZone.classList.add('loading-state');
         document.querySelector('.url-section')?.classList.add('loading-state');
+    }
+
+    /** The browser builds the Blob as the data arrives, so the page never holds the whole file. */
+    function downloadBlob(response) {
+        if (!response.body) return response.blob();
+        const totalBytes = parseInt(response.headers.get('Content-Length'), 10) || 0;
+        let receivedBytes = 0;
+        const progress = new TransformStream({
+            transform(chunk, controller) {
+                receivedBytes += chunk.length;
+                const size = formatBytes(receivedBytes);
+                const percent = totalBytes > 0 ? ` ${Math.round((receivedBytes / totalBytes) * 100)}% (${size})` : ` ${size}`;
+                updateLoadingText(i18n.t('loading.downloading') + percent);
+                controller.enqueue(chunk);
+            }
+        });
+        return new Response(response.body.pipeThrough(progress)).blob();
     }
 
     /**

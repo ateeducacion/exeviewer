@@ -1,6 +1,7 @@
 import { DEFAULT_LIMITS, PREVIEW_SANDBOX, renderPackage } from '../vendor/exelearning/package-reader.min.js';
 
-export function decode(file) {
+/** `data` is what to read when it is not the File itself: a download is already the page's own copy. */
+export function decode(file, data = file) {
     if (/\.elp$/i.test(file.name)) throw new Error('errors.editable');
     if (!/\.(elpx|zip)$/i.test(file.name)) throw new Error('errors.invalidFile');
     if (file.size > DEFAULT_LIMITS.maxCompressedBytes) throw new Error('errors.packageLimit');
@@ -16,7 +17,7 @@ export function decode(file) {
             const limit = ['PACKAGE_TOO_LARGE', 'TOO_MANY_ENTRIES'].includes(data.error);
             reject(new Error(limit ? 'errors.packageLimit' : 'errors.notAZipFile'));
         };
-        worker.postMessage(file);
+        worker.postMessage(data);
     });
 }
 

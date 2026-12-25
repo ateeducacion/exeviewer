@@ -215,6 +215,22 @@ test('a large course keeps its media when the file the user picked is deleted', 
     await plays(tab);
 });
 
+test('opens a course from an address, shows the progress and keeps it for the next visit', async t => {
+    const page = await open(t);
+    await page.context().route('**/shared/book.elpx', route => route.fulfill({ contentType: 'application/zip', body: course }));
+    await page.evaluate(() => {
+        window.progress = [];
+        new MutationObserver(() => window.progress.push(document.body.textContent.match(/\b100% \([^)]+\)/)?.[0]))
+            .observe(document.body, { childList: true, characterData: true, subtree: true });
+    });
+    await page.locator('#urlInput').fill(base + 'shared/book.elpx');
+    await page.locator('#btnLoadUrl').click();
+    await isolated(page, '#start');
+    assert.ok((await page.evaluate(() => window.progress)).some(Boolean));
+    await page.goto(base);
+    await isolated(page, '#start');
+});
+
 test('keeps what a page stored for the next one, and forgets it with the next course', async t => {
     const page = await open(t, '', { validateExeContent: false });
     const show = "<script>document.body.dataset.seen = String(localStorage.getItem('done'))</script>";
