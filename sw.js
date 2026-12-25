@@ -5,7 +5,7 @@
 
 // Release updates and reader syncs each invalidate the shell.
 const SW_VERSION = '4.0.6';
-const READER_REVISION = '91dad3a313fd657ddeebf1c814058bb66f872441';
+const READER_REVISION = 'fdab4400b984abbc54558416a4053c24b2ee64a3';
 
 // The cache name also carries the scope path, so several installations on the
 // same origin (e.g. `/` and `/exeviewer/`) never share or delete each other's

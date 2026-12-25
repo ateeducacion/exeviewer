@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { extname, resolve, sep } from 'node:path';
+import { tmpdir } from 'node:os';
+import { extname, join, resolve, sep } from 'node:path';
 import { after, test } from 'node:test';
 import playwright from 'playwright';
 import { identify } from '../js/course.js';
@@ -169,6 +170,49 @@ test('reloading a detached course opens the saved one instead of an error', asyn
     await tab.waitForFunction(() => history.state?.welcome);
     await tab.locator('#dropZone').waitFor();
     assert.equal(await tab.locator('#contentFrame').isVisible(), false);
+});
+
+test('a large course keeps its media when the file the user picked is deleted', async t => {
+    const folder = mkdtempSync(join(tmpdir(), 'exeviewer-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const path = join(folder, 'large.elpx');
+    // 40 MiB of silence, stored without compression as the editor does with media.
+    execFileSync('python3', ['-c', [
+        'import io, sys, wave, zipfile',
+        'tone = io.BytesIO()',
+        'with wave.open(tone, "wb") as w:',
+        '    w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100); w.writeframes(bytes(40 << 20))',
+        'with zipfile.ZipFile(sys.argv[1], "w") as z:',
+        '    for name in ["content/css/base.css", "libs/exe_export.js", "libs/common.js"]: z.writestr(name, "")',
+        '    z.writestr("index.html", "<body id=one><a href=two.html>Next</a></body>")',
+        `    z.writestr('two.html', '<body id=two><audio src="tone.wav"></audio></body>')`,
+        '    z.writestr("tone.wav", tone.getvalue())'
+    ].join('\n'), path]);
+    const page = await open(t);
+    const plays = async view => {
+        await content(view).getByText('Next').click();
+        assert.ok(await content(view).locator('audio').evaluate(audio => new Promise((resolve, reject) => {
+            audio.onerror = () => reject(new Error('Media error ' + audio.error.code));
+            audio.onseeked = () => resolve(audio.currentTime);
+            const seek = () => { audio.currentTime = audio.duration * 0.9; };
+            if (audio.error) audio.onerror();
+            else if (audio.readyState) seek();
+            else audio.onloadedmetadata = seek;
+        })) > 200);
+    };
+    await page.locator('#fileInput').setInputFiles(path);
+    await isolated(page, '#one');
+    const [tab] = await Promise.all([page.waitForEvent('popup'), page.locator('#btnNewWindow').click()]);
+    await isolated(tab, '#one');
+    writeFileSync(path, 'something else');
+    rmSync(path);
+    await plays(page);
+    // Another course replaces the saved one. The detached window still has its own.
+    await page.locator('#btnLoadNew').click();
+    await page.locator('#btnConfirmExit').click();
+    await upload(page, course);
+    await isolated(page, '#start');
+    await plays(tab);
 });
 
 test('keeps what a page stored for the next one, and forgets it with the next course', async t => {

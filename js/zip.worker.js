@@ -3,7 +3,7 @@ import { readPackage } from '../vendor/exelearning/package-reader.min.js';
 
 self.onmessage = async ({ data: file }) => {
     try {
-        const { entries } = await readPackage(await file.arrayBuffer());
+        const { entries } = await readPackage(file);
         const buffers = new Set();
         for (const data of entries.values()) {
             if (data instanceof Uint8Array) buffers.add(data.buffer);
