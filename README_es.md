@@ -8,7 +8,7 @@ Visualiza contenidos generados con eXeLearning directamente en tu navegador.
 
 eXeViewer es una aplicación web que se ejecuta en el cliente y permite visualizar contenido exportado desde [eXeLearning](https://exelearning.net/) sin necesidad de tener tu propio alojamiento web.
 
-La aplicación se ejecuta completamente en tu navegador. Cuando cargas un fichero desde tu dispositivo, no se sube nada a ningún servidor. El contenido se extrae en memoria y se muestra mediante JavaScript (un Service Worker).
+eXeViewer abre el fichero en tu navegador y guarda una copia local para volver a abrirlo sin conexión cuando hay espacio disponible. Los scripts del autor y del estilo se ejecutan en un marco aislado. Pueden comunicarse con otros sitios.
 
 ## Características
 
@@ -17,7 +17,7 @@ La aplicación se ejecuta completamente en tu navegador. Cuando cargas un ficher
 - Admite enlaces compartidos de Nextcloud, ownCloud y Dropbox
 - Soporte para Google Drive
 - Genera enlaces para compartir cuando visualizas contenido cargado desde URL
-- Extracción en memoria (no se escribe nada en disco)
+- Descompresión en segundo plano y restauración del último curso desde IndexedDB
 - Navegación completa con soporte para HTML, CSS, JavaScript, imágenes y multimedia
 - Interfaz adaptable al dispositivo (_responsive design_)
 - Modo oscuro (preferencia del sistema)
@@ -32,7 +32,7 @@ La aplicación se ejecuta completamente en tu navegador. Cuando cargas un ficher
 2. Arrastra un fichero `.zip` o `.elpx` a la zona de carga, o haz clic en "Seleccionar fichero"
 3. El contenido se extraerá y se mostrará en el navegador
 
-El fichero nunca sale de tu dispositivo. Todo el procesamiento ocurre en tu navegador.
+El visor procesa el archivo localmente. Los vídeos externos y los enlaces a otros sitios necesitan conexión.
 
 ### Cargar contenido desde una URL
 
@@ -74,7 +74,7 @@ Si necesitas una alternativa (por ejemplo, si el proxy integrado no está dispon
 ### Descargar y compartir contenido
 
 Cuando cargas contenido desde una URL, aparecen dos botones en la barra superior:
-- **Descargar**: Descarga el fichero original (.zip o .elpx) desde la URL de origen
+- **Descargar**: Guarda el fichero original .zip o .elpx que se ha cargado desde la URL
 - **Compartir**: Genera un enlace directo que cualquiera puede usar para ver el contenido a través de eXeViewer
 
 **Esto resuelve un problema común**: muchos usuarios de eXeLearning crean contenido pero no tienen dónde publicarlo. Con eXeViewer:
@@ -171,7 +171,7 @@ Las variables no definidas en `.env` conservan sus valores por defecto; solo es 
 
 #### HTTPS
 
-**HTTPS es obligatorio.** El Service Worker (el mecanismo central que sirve el contenido ZIP extraído) no se registra en orígenes no seguros. Es una restricción del navegador, no de eXeViewer. La única excepción es `localhost`, que funciona sin HTTPS para desarrollo local.
+Usa HTTPS al publicar eXeViewer o `localhost` para desarrollar. La instalación y el uso sin conexión dependen del Service Worker. La lectura de un fichero local funciona también con el Service Worker desactivado.
 
 En despliegues en producción, asegúrate de que TLS se termina antes de que la petición llegue al navegador. Lo más habitual es un proxy inverso delante del contenedor (Nginx, Traefik, Caddy, etc.), pero también funcionan los balanceadores de carga o cualquier otro punto de terminación TLS.
 
@@ -249,19 +249,30 @@ Firefox no soporta la instalación de PWA de forma nativa. Usa la extensión [PW
 
 ## Para desarrolladores
 
+### Distribución y pruebas del lector
+
+La aplicación incluye el lector. Para actualizarlo, compila los dos componentes en una copia de eXeLearning y guarda primero los resultados revisados en un commit local del núcleo. `sync:reader` fija esa revisión. `verify:reader` comprueba cada fichero con `scripts/reader-lock.json` y ejecuta el verificador multimedia sin conexión. Si le pasas una copia del núcleo también compara sus ficheros.
+
+```sh
+(cd ../exelearning && bun run bundle:external-media && bun scripts/build-package-reader.ts)
+npm run sync:reader -- ../exelearning
+npm run verify:reader -- ../exelearning
+npm run verify:reader
+```
+
+Las pruebas usan Node, la biblioteca estándar de Python 3 para los ZIP de ejemplo y Playwright. Tras ejecutar `npm ci --ignore-scripts` y `npx --no-install playwright install chromium firefox webkit`, usa `npm test`, `BROWSER=firefox npm test` y `BROWSER=webkit npm test`. Las pruebas sirven la aplicación bajo un subdirectorio y bloquean los Service Workers para comprobar que el visor funciona de forma independiente.
+
 ### Funcionamiento y configuración
 
-1. **Service Worker** (`sw.js`): Realiza dos funciones:
-   - Almacena en caché la estructura de la aplicación para uso sin conexión.
-   - Intercepta las peticiones a `/viewer/*` y sirve el contenido ZIP extraído desde memoria.
+1. El Service Worker (`sw.js`) guarda y actualiza la aplicación. Las páginas de los cursos nunca se publican en rutas del servidor.
 
-2. **Procesamiento ZIP** (`js/app.js` + `js/zip.worker.js`): Usa fflate en un Web Worker para extraer el contenido en un hilo secundario sin bloquear la interfaz. Los ficheros se envían al Service Worker como ArrayBuffers usando objetos Transferable (transferencia sin copia).
+2. `js/zip.worker.js` descomprime el fichero con el lector de eXeLearning. Los límites de lectura son 250 MiB comprimidos, 500 MiB descomprimidos y 5.000 ficheros. En equipos con poca memoria un proyecto puede agotar los recursos antes de llegar al límite.
 
-3. **Visualización del contenido**: Un iframe carga `/viewer/index.html`. El Service Worker intercepta esta petición y sirve el fichero correspondiente del contenido extraído.
+3. `js/course.js` abre el HTML exportado en un marco con origen opaco. Los iconos, las extensiones de MathJax y las fuentes proceden del paquete. El visor gestiona el historial y las pestañas. El reproductor multimedia compartido coloca los vídeos compatibles en su espacio dentro de la página.
 
 4. **Gestión de URLs**: Para enlaces de servicios en la nube, la aplicación transforma las URLs de compartir en URLs de descarga directa antes de hacer la petición.
 
-5. **Persistencia del contenido**: El contenido extraído se guarda en IndexedDB y se restaura automáticamente al recargar la página. La aplicación también solicita almacenamiento persistente al navegador para reducir el riesgo de que lo elimine por falta de espacio. Este comportamiento se puede deshabilitar en `js/config.js`:
+5. IndexedDB conserva un único archivo original por instalación. Si la versión anterior guardó solo ficheros extraídos, estos siguen siendo legibles hasta que borres o sustituyas el curso. No se puede descargar el original a partir de esos ficheros. Si falla el guardado, el curso sigue abierto y se muestra un aviso. Esta opción desactiva la restauración automática en `js/config.js`.
    ```javascript
    window.exeViewerConfig = {
        autoRestoreContent: false
@@ -275,7 +286,7 @@ Firefox no soporta la instalación de PWA de forma nativa. Usa la extensión [PW
    };
    ```
 
-7. **Validación del contenido**: Por defecto, la aplicación valida que los ZIP tengan contenido de eXeLearning. Reconoce tanto las exportaciones antiguas (eXeLearning 2.x) como las modernas (eXeLearning 3.x). Esta validación se puede deshabilitar en `js/config.js`:
+7. La validación predeterminada comprueba la estructura de una exportación web antigua o moderna. Para un ZIP con HTML genérico puedes desactivarla con esta opción. Los proyectos `.elp` antiguos se deben exportar como sitio web desde eXeLearning.
    ```javascript
    window.exeViewerConfig = {
        validateExeContent: false
@@ -379,6 +390,7 @@ exeviewer/
 ├── js/
 │   ├── app.js              # Lógica principal de la aplicación
 │   ├── config.js           # Configuración del despliegue (sobreescribe los valores por defecto de app.js)
+│   ├── course.js           # Apertura, historial y almacenamiento
 │   ├── i18n.js             # Módulo de internacionalización
 │   └── zip.worker.js       # Web Worker para extracción ZIP
 ├── lang/
@@ -388,7 +400,7 @@ exeviewer/
 ├── vendor/                 # Bibliotecas de terceros
 │   ├── bootstrap/          # Bootstrap 5.3.2
 │   ├── bootstrap-icons/    # Bootstrap Icons 1.11.1
-│   └── fflate/             # fflate 0.8.2
+│   └── exelearning/        # PackageReader + External Media
 └── scripts/
     └── generate-icons.js   # Script de generación de iconos (requiere Node.js + sharp)
 ```
@@ -409,7 +421,8 @@ Deberías haber recibido una copia de la Licencia Pública General Affero de GNU
 
 - [Bootstrap](https://getbootstrap.com/) v5.3.2 - Copyright 2011-2023 The Bootstrap Authors - Licencia MIT
 - [Bootstrap Icons](https://icons.getbootstrap.com/) v1.11.1 - Copyright 2019-2023 The Bootstrap Authors - Licencia MIT
-- [fflate](https://github.com/101arrowz/fflate) v0.8.2 - Copyright 2020 Arjun Barrett - Licencia MIT
+- [eXeLearning](https://github.com/exelearning/exelearning) — PackageReader & External Media (AGPL-3.0)
+- [fflate](https://github.com/101arrowz/fflate) v0.8.4 - Copyright 2026 Arjun Barrett - Licencia MIT
 
 ### Proyectos relacionados
 
