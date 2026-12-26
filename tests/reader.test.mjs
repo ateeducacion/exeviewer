@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { after, test } from 'node:test';
 import playwright from 'playwright';
+import { expect } from 'playwright/test';
 import { identify } from '../js/course.js';
 
 // Build small ZIPs with the Python standard library. No second decoder in the app.
@@ -79,6 +80,16 @@ const upload = (page, buffer, name = 'book.zip') => page.locator('#fileInput').s
     name, mimeType: 'application/zip', buffer
 });
 const content = page => page.frameLocator('#contentFrame');
+// The first page can render before the IndexedDB write commits.
+async function waitForSavedCourse(page) {
+    const id = await page.evaluate(() => history.state.courseId);
+    assert.ok(id);
+    await expect.poll(() => page.evaluate(async scope => {
+        const { savedCourse } = await import('./js/course.js');
+        return (await savedCourse(scope))?.id;
+    }, prefix), { timeout: 7500 }).toBe(id);
+}
+
 async function isolated(page, selector) {
     assert.equal(await content(page).locator(selector).evaluate(() => window.origin), 'null');
     const sandbox = await page.locator('#contentFrame').getAttribute('sandbox');
@@ -150,6 +161,7 @@ test('reloading a detached course opens the saved one instead of an error', asyn
     await isolated(tab, '#modern');
     const courseId = await tab.evaluate(() => history.state.courseId);
     assert.ok(courseId);
+    await waitForSavedCourse(page);
     await tab.reload();
     await isolated(tab, '#modern');
     assert.equal(await tab.evaluate(() => history.state.courseId), courseId);
@@ -161,10 +173,7 @@ test('reloading a detached course opens the saved one instead of an error', asyn
     await page.locator('#dropZone').waitFor();
     await upload(page, course);
     await isolated(page, '#start');
-    await page.waitForFunction(async scope => {
-        const { savedCourse } = await import('./js/course.js');
-        return (await savedCourse(scope))?.id === history.state.courseId;
-    }, prefix);
+    await waitForSavedCourse(page);
     assert.notEqual(await page.evaluate(() => history.state.courseId), courseId);
     await tab.reload();
     await tab.waitForFunction(() => history.state?.welcome);
@@ -202,10 +211,7 @@ test('a large course keeps its media when the file the user picked is deleted', 
     };
     await page.locator('#fileInput').setInputFiles(path);
     await isolated(page, '#one');
-    await page.waitForFunction(async scope => {
-        const { savedCourse } = await import('./js/course.js');
-        return (await savedCourse(scope))?.id === history.state.courseId;
-    }, prefix);
+    await waitForSavedCourse(page);
     writeFileSync(path, 'something else');
     rmSync(path);
     const [tab] = await Promise.all([page.waitForEvent('popup'), page.locator('#btnNewWindow').click()]);
@@ -233,6 +239,7 @@ test('opens a course from an address, shows the progress and keeps it for the ne
     await page.locator('#btnLoadUrl').click();
     await isolated(page, '#start');
     assert.ok((await page.evaluate(() => window.progress)).some(Boolean));
+    await waitForSavedCourse(page);
     await page.goto(base);
     await isolated(page, '#start');
 });
@@ -357,7 +364,8 @@ test('reads an old expanded course offline and saves one original on replacement
     await page.locator('#dropZone').waitFor();
     await upload(page, simple, 'modern.elpx');
     await isolated(page, '#modern');
-    await page.waitForFunction(scope => new Promise(resolve => {
+    await waitForSavedCourse(page);
+    assert.ok(await page.evaluate(scope => new Promise(resolve => {
         const request = indexedDB.open('exeviewer-content', 1);
         request.onsuccess = () => {
             const db = request.result;
@@ -367,7 +375,7 @@ test('reads an old expanded course offline and saves one original on replacement
             count.onsuccess = () => resolve(count.result === 1 && saved.result?.file.name === 'modern.elpx');
             db.close();
         };
-    }), prefix);
+    }), prefix));
     await page.reload();
     await isolated(page, '#modern');
 
