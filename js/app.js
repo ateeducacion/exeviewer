@@ -1,3 +1,4 @@
+import { DEFAULT_LIMITS } from '../vendor/exelearning/package-reader.min.js';
 import { decode, identify, mount, playerScript, savedCourse } from './course.js';
 
 /**
@@ -752,6 +753,7 @@ import { decode, identify, mount, playerScript, savedCourse } from './course.js'
                         githubProxySucceeded = true;
                     }
                 } catch (err) {
+                    if (err.message === 'errors.packageLimit') throw err;
                     console.warn('[App] github-proxy failed for Drive:', err.message);
                 }
 
@@ -849,15 +851,16 @@ import { decode, identify, mount, playerScript, savedCourse } from './course.js'
     async function openCourse(source, initial, restored = false) {
         const replay = state.source === source;
         const generation = replay ? state.generation : ++state.generation;
-        const { file, data, legacy, url } = source;
+        const { legacy, url } = source;
         try {
             hideError();
             showLoading(i18n.t('loading.loadingContent'));
             const [entries, child] = await Promise.all([
-                file ? decode(file, data) : new Map(Object.entries(legacy)),
+                source.file ? decode(source) : new Map(Object.entries(legacy)),
                 playerScript()
             ]);
             if (generation !== state.generation) return;
+            const { file } = source;
             const input = identify(entries, config.validateExeContent);
             const params = new URLSearchParams(location.search);
             const search = new URLSearchParams();
@@ -977,17 +980,27 @@ import { decode, identify, mount, playerScript, savedCourse } from './course.js'
     function downloadBlob(response) {
         if (!response.body) return response.blob();
         const totalBytes = parseInt(response.headers.get('Content-Length'), 10) || 0;
+        const limit = DEFAULT_LIMITS.maxCompressedBytes;
+        if (totalBytes > limit && !response.headers.has('Content-Encoding')) {
+            response.body.cancel().catch(() => {});
+            throw new Error('errors.packageLimit');
+        }
         let receivedBytes = 0;
         const progress = new TransformStream({
             transform(chunk, controller) {
                 receivedBytes += chunk.length;
+                if (receivedBytes > limit) throw new Error('errors.packageLimit');
                 const size = formatBytes(receivedBytes);
                 const percent = totalBytes > 0 ? ` ${Math.round((receivedBytes / totalBytes) * 100)}% (${size})` : ` ${size}`;
                 updateLoadingText(i18n.t('loading.downloading') + percent);
                 controller.enqueue(chunk);
             }
         });
-        return new Response(response.body.pipeThrough(progress)).blob();
+        return new Response(response.body.pipeThrough(progress)).blob().catch(error => {
+            // Some browsers replace stream errors with a generic fetch failure.
+            if (receivedBytes > limit) throw new Error('errors.packageLimit');
+            throw error;
+        });
     }
 
     /**

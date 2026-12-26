@@ -266,7 +266,7 @@ The tests use Node, Python 3's standard library for small ZIP fixtures and Playw
 
 1. The service worker (`sw.js`) installs and updates the app shell. Course pages never become server routes.
 
-2. `js/zip.worker.js` uses the eXeLearning package reader to extract up to 250 MiB compressed, 500 MiB expanded and 5,000 files. Low-memory devices may run out of resources before reaching these limits.
+2. `js/zip.worker.js` uses the eXeLearning package reader to extract up to 250 MiB compressed, 500 MiB expanded and 5,000 files. The viewer stops streamed ZIP downloads at the compressed limit. The viewer reads local and restored files in 4 MiB blocks into an independent blob. Open tabs keep their media if you remove the original or replace the saved course. Low-memory devices may run out of resources before reaching these limits.
 
 3. `js/course.js` mounts exported HTML in an opaque sandbox. Icons, MathJax extensions and fonts come from the package. The app owns history and detached tabs. The shared media player keeps supported videos in their original slots.
 

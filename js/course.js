@@ -1,10 +1,29 @@
 import { DEFAULT_LIMITS, PREVIEW_SANDBOX, renderPackage } from '../vendor/exelearning/package-reader.min.js';
 
-/** `data` is what to read when it is not the File itself: a download is already the page's own copy. */
-export function decode(file, data = file) {
+// WebKit can reject a single stream over a large IndexedDB file.
+function snapshot(file) {
+    let start = 0;
+    const stream = new ReadableStream({
+        async pull(controller) {
+            if (start === file.size) return controller.close();
+            const part = file.slice(start, start + 4 * 1024 * 1024);
+            controller.enqueue(new Uint8Array(await part.arrayBuffer()));
+            start += part.size;
+        }
+    });
+    return new Response(stream).blob();
+}
+
+export async function decode(source) {
+    const { file } = source;
     if (/\.elp$/i.test(file.name)) throw new Error('errors.editable');
     if (!/\.(elpx|zip)$/i.test(file.name)) throw new Error('errors.invalidFile');
     if (file.size > DEFAULT_LIMITS.maxCompressedBytes) throw new Error('errors.packageLimit');
+    // A local file can disappear and another tab can replace the IndexedDB entry.
+    if (!source.data) {
+        source.data = await snapshot(file);
+        source.file = new File([source.data], file.name, { type: file.type, lastModified: file.lastModified });
+    }
     return new Promise((resolve, reject) => {
         const worker = new Worker(new URL('./zip.worker.js', import.meta.url), { type: 'module' });
         worker.onerror = worker.onmessageerror = () => {
@@ -17,7 +36,7 @@ export function decode(file, data = file) {
             const limit = ['PACKAGE_TOO_LARGE', 'TOO_MANY_ENTRIES'].includes(data.error);
             reject(new Error(limit ? 'errors.packageLimit' : 'errors.notAZipFile'));
         };
-        worker.postMessage(data);
+        worker.postMessage(source.data);
     });
 }
 

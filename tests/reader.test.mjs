@@ -172,7 +172,7 @@ test('reloading a detached course opens the saved one instead of an error', asyn
     assert.equal(await tab.locator('#contentFrame').isVisible(), false);
 });
 
-test('a large course keeps its media when the file the user picked is deleted', async t => {
+test('a large course keeps its media when the file the user picked is deleted', { timeout: 120000 }, async t => {
     const folder = mkdtempSync(join(tmpdir(), 'exeviewer-'));
     t.after(() => rmSync(folder, { recursive: true, force: true }));
     const path = join(folder, 'large.elpx');
@@ -202,10 +202,16 @@ test('a large course keeps its media when the file the user picked is deleted', 
     };
     await page.locator('#fileInput').setInputFiles(path);
     await isolated(page, '#one');
-    const [tab] = await Promise.all([page.waitForEvent('popup'), page.locator('#btnNewWindow').click()]);
-    await isolated(tab, '#one');
+    await page.waitForFunction(async scope => {
+        const { savedCourse } = await import('./js/course.js');
+        return (await savedCourse(scope))?.id === history.state.courseId;
+    }, prefix);
     writeFileSync(path, 'something else');
     rmSync(path);
+    const [tab] = await Promise.all([page.waitForEvent('popup'), page.locator('#btnNewWindow').click()]);
+    await isolated(tab, '#one');
+    await tab.reload();
+    await isolated(tab, '#one');
     await plays(page);
     // Another course replaces the saved one. The detached window still has its own.
     await page.locator('#btnLoadNew').click();
@@ -230,6 +236,39 @@ test('opens a course from an address, shows the progress and keeps it for the ne
     await page.goto(base);
     await isolated(page, '#start');
 });
+
+for (const known of [true, false]) {
+    test('stops an oversized download ' + (known ? 'before reading it' : 'without a Content-Length'), async t => {
+        const page = await open(t);
+        await page.evaluate(known => {
+            const block = new Uint8Array(1024 * 1024);
+            const stats = window.transfer = { requests: 0, chunks: 0, cancelled: false };
+            const fetch = window.fetch;
+            window.fetch = (url, options) => {
+                if (!String(url).endsWith('/limit.elpx')) return fetch(url, options);
+                stats.requests++;
+                const body = new ReadableStream({
+                    pull(controller) {
+                        controller.enqueue(block);
+                        if (++stats.chunks === 270) controller.close();
+                    },
+                    cancel() { stats.cancelled = true; }
+                }, { highWaterMark: 0 });
+                const headers = { 'Content-Type': 'application/zip' };
+                if (known) headers['Content-Length'] = String(270 * block.length);
+                return Promise.resolve(new Response(body, { headers }));
+            };
+        }, known);
+        await page.locator('#urlInput').fill(base + 'limit.elpx');
+        await page.locator('#btnLoadUrl').click();
+        await page.locator('#errorAlert').waitFor({ state: 'visible', timeout: 45000 });
+        assert.match(await page.locator('#errorMessage').textContent(), /250 MiB/);
+        await page.waitForFunction(() => window.transfer.cancelled);
+        const { requests, chunks } = await page.evaluate(() => window.transfer);
+        assert.equal(requests, 1);
+        assert.ok(known ? chunks === 0 : chunks >= 251 && chunks <= 253);
+    });
+}
 
 test('keeps what a page stored for the next one, and forgets it with the next course', async t => {
     const page = await open(t, '', { validateExeContent: false });
