@@ -1,4 +1,4 @@
-import { DEFAULT_LIMITS } from '../vendor/exelearning/package-reader.min.js';
+import { readPackageResponse } from '../vendor/exelearning/package-reader.min.js';
 import { decode, identify, mount, playerScript, savedCourse } from './course.js';
 
 /**
@@ -976,31 +976,17 @@ import { decode, identify, mount, playerScript, savedCourse } from './course.js'
         document.querySelector('.url-section')?.classList.add('loading-state');
     }
 
-    /** The browser builds the Blob as the data arrives, so the page never holds the whole file. */
-    function downloadBlob(response) {
-        if (!response.body) return response.blob();
-        const totalBytes = parseInt(response.headers.get('Content-Length'), 10) || 0;
-        const limit = DEFAULT_LIMITS.maxCompressedBytes;
-        if (totalBytes > limit && !response.headers.has('Content-Encoding')) {
-            response.body.cancel().catch(() => {});
-            throw new Error('errors.packageLimit');
-        }
-        let receivedBytes = 0;
-        const progress = new TransformStream({
-            transform(chunk, controller) {
-                receivedBytes += chunk.length;
-                if (receivedBytes > limit) throw new Error('errors.packageLimit');
-                const size = formatBytes(receivedBytes);
-                const percent = totalBytes > 0 ? ` ${Math.round((receivedBytes / totalBytes) * 100)}% (${size})` : ` ${size}`;
-                updateLoadingText(i18n.t('loading.downloading') + percent);
-                controller.enqueue(chunk);
-            }
-        });
-        return new Response(response.body.pipeThrough(progress)).blob().catch(error => {
-            // Some browsers replace stream errors with a generic fetch failure.
-            if (receivedBytes > limit) throw new Error('errors.packageLimit');
+    async function downloadBlob(response) {
+        try {
+            return await readPackageResponse(response, (received, total) => {
+                const size = formatBytes(received);
+                const label = total ? `${Math.round(received / total * 100)}% (${size})` : size;
+                updateLoadingText(i18n.t('loading.downloading') + ' ' + label);
+            });
+        } catch (error) {
+            if (error.code === 'PACKAGE_TOO_LARGE') throw new Error('errors.packageLimit', { cause: error });
             throw error;
-        });
+        }
     }
 
     /**
@@ -1119,14 +1105,15 @@ import { decode, identify, mount, playerScript, savedCourse } from './course.js'
         // Storage warning dismiss
         elements.storageWarningDismiss.addEventListener('click', hideStorageWarning);
 
-        // File input change
-        elements.fileInput.addEventListener('change', (event) => {
-            const file = event.target.files[0];
-            if (file) {
-                openCourse({ file });
-                event.target.value = '';
-            }
-        });
+        const { fileInput } = elements;
+        function openSelection() {
+            const file = fileInput.files[0];
+            if (!file) return;
+            fileInput.value = '';
+            openCourse({ file });
+        }
+        fileInput.addEventListener('change', openSelection);
+        openSelection(); // The native picker can finish while the translations load.
 
         // Drag and drop events
         elements.dropZone.addEventListener('dragover', (event) => {

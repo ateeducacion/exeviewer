@@ -1,4 +1,4 @@
-import { DEFAULT_LIMITS, PREVIEW_SANDBOX, renderPackage } from '../vendor/exelearning/package-reader.min.js';
+import { DEFAULT_LIMITS, mountPackage } from '../vendor/exelearning/package-reader.min.js';
 
 // WebKit can reject a single stream over a large IndexedDB file.
 function snapshot(file) {
@@ -111,34 +111,22 @@ export async function playerScript() {
 }
 
 export function mount(frame, input, options) {
-    frame.setAttribute('sandbox', PREVIEW_SANDBOX);
     const container = frame.parentElement;
-    const media = window.exeExternalMediaHost.attach(frame, { inline: true, policy: { strict: true } });
-    let dispose;
-
-    // The reader replaces the page in the same window: no history entry of its own, and the
-    // course keeps what an earlier page stored. A page that cannot be shown changes nothing.
-    function navigate(position) {
-        try {
-            if (dispose) dispose.navigate(position);
-            else dispose = renderPackage(frame, input, options);
-            return true;
-        } catch (error) {
-            if (!dispose) {
-                media.detach();
-                throw error;
-            }
-            options.onMissing();
-            return false;
-        }
-    }
-    navigate(options.initial);
+    let dispose = mountPackage(frame, input, options);
     return {
-        navigate,
+        navigate(position) {
+            try {
+                dispose.navigate(position);
+                return true;
+            } catch {
+                options.onMissing();
+                return false;
+            }
+        },
         close() {
+            if (!dispose) return;
             dispose();
-            media.detach();
-            frame.remove();
+            dispose = null;
             frame.removeAttribute('src');
             container.append(frame);
         }

@@ -108,6 +108,19 @@ test('distinguishes web exports, optional validation and editable projects', () 
     assert.throws(() => identify(new Map(), true), /emptyZip/);
 });
 
+test('opens a file selected before the language files arrive', async t => {
+    const page = await open(t);
+    const languages = Promise.withResolvers();
+    await page.route('**/lang/*.json', async route => {
+        await languages.promise;
+        await route.continue();
+    });
+    await page.reload();
+    await upload(page, course);
+    languages.resolve();
+    await isolated(page, '#start');
+});
+
 test('opens a wrapped course without a service worker and replays one history entry per page', async t => {
     const page = await open(t, '?teacher-mode=yes&exe-presentation=0');
     await upload(page, course);
