@@ -541,14 +541,14 @@ import { decode, identify, mount, playerScript, savedCourse } from './course.js'
             throw new Error('errors.gasProxyFailed');
         }
 
-        // Convert base64 to Blob
         const binaryString = atob(data.base64);
         const bytes = new Uint8Array(binaryString.length);
         for (let i = 0; i < binaryString.length; i++) {
             bytes[i] = binaryString.charCodeAt(i);
         }
 
-        return new Blob([bytes], { type: 'application/zip' });
+        // Use the download path so Firefox can seek in large media sent to the isolated frame.
+        return downloadBlob(new Response(bytes, { headers: { 'Content-Type': 'application/zip' } }));
     }
 
     /**

@@ -1,18 +1,4 @@
-import { DEFAULT_LIMITS, mountPackage } from '../vendor/exelearning/package-reader.min.js';
-
-// WebKit can reject a single stream over a large IndexedDB file.
-function snapshot(file) {
-    let start = 0;
-    const stream = new ReadableStream({
-        async pull(controller) {
-            if (start === file.size) return controller.close();
-            const part = file.slice(start, start + 4 * 1024 * 1024);
-            controller.enqueue(new Uint8Array(await part.arrayBuffer()));
-            start += part.size;
-        }
-    });
-    return new Response(stream).blob();
-}
+import { DEFAULT_LIMITS, fileResponse, mountPackage } from '../vendor/exelearning/package-reader.min.js';
 
 export async function decode(source) {
     const { file } = source;
@@ -21,7 +7,7 @@ export async function decode(source) {
     if (file.size > DEFAULT_LIMITS.maxCompressedBytes) throw new Error('errors.packageLimit');
     // A local file can disappear and another tab can replace the IndexedDB entry.
     if (!source.data) {
-        source.data = await snapshot(file);
+        source.data = await fileResponse(file).blob();
         source.file = new File([source.data], file.name, { type: file.type, lastModified: file.lastModified });
     }
     return new Promise((resolve, reject) => {

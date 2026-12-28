@@ -194,7 +194,7 @@ test('reloading a detached course opens the saved one instead of an error', asyn
     assert.equal(await tab.locator('#contentFrame').isVisible(), false);
 });
 
-test('a large course keeps its media when the file the user picked is deleted', { timeout: 120000 }, async t => {
+function audioCourse(t) {
     const folder = mkdtempSync(join(tmpdir(), 'exeviewer-'));
     t.after(() => rmSync(folder, { recursive: true, force: true }));
     const path = join(folder, 'large.elpx');
@@ -210,6 +210,30 @@ test('a large course keeps its media when the file the user picked is deleted', 
         `    z.writestr('two.html', '<body id=two><audio src="tone.wav"></audio></body>')`,
         '    z.writestr("tone.wav", tone.getvalue())'
     ].join('\n'), path]);
+    return path;
+}
+
+test('the Drive fallback can seek and play stored audio in the isolated viewer', { timeout: 120000 }, async t => {
+    const path = audioCourse(t);
+    const page = await open(t, '', { gasProxyUrl: base + 'gas' });
+    await page.route('https://github-proxy.exelearning.dev/**', route => route.abort());
+    await page.route(base + 'gas?**', route => route.fulfill({ json: { base64: readFileSync(path, 'base64') } }));
+    await page.locator('#urlInput').fill('https://drive.google.com/file/d/example/view');
+    await page.locator('#btnLoadUrl').click();
+    await content(page).getByText('Next').click({ timeout: 30000 });
+    await isolated(page, '#two');
+    const audio = content(page).locator('audio');
+    await expect.poll(() => audio.evaluate(el => el.duration)).toBeGreaterThan(220);
+    await audio.evaluate(el => {
+        el.muted = true;
+        el.currentTime = 214;
+        return el.play();
+    });
+    await expect.poll(() => audio.evaluate(el => el.currentTime)).toBeGreaterThan(214.1);
+});
+
+test('a large course keeps its media when the file the user picked is deleted', { timeout: 120000 }, async t => {
+    const path = audioCourse(t);
     const page = await open(t);
     const plays = async view => {
         await content(view).getByText('Next').click();

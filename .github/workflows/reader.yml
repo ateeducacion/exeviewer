@@ -17,5 +17,6 @@ jobs:
           persist-credentials: false
       - run: npm run verify:reader
       - run: npm ci --ignore-scripts
-      - run: npx --no-install playwright install --with-deps chromium
+      - run: npx --no-install playwright install --with-deps chromium firefox
       - run: npm test
+      - run: BROWSER=firefox npm test
