@@ -225,7 +225,7 @@
 
         <!-- Content Viewer (hidden initially) -->
         <div id="viewerContainer" class="viewer-container d-none">
-            <iframe id="contentFrame" class="content-frame" data-i18n-title="accessibility.contentFrame" title="eXeLearning Content"></iframe>
+            <iframe sandbox id="contentFrame" class="content-frame" data-i18n-title="accessibility.contentFrame" title="eXeLearning Content"></iframe>
         </div>
 
     </main>
@@ -347,7 +347,8 @@
     <script src="js/i18n.js"></script>
 
     <!-- Main Application Script -->
-    <script src="js/app.js"></script>
+    <script src="vendor/exelearning/exe-external-media-host.min.js"></script>
+    <script type="module" src="js/app.js"></script>
 
 </body>
 </html>

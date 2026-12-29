@@ -34,10 +34,15 @@
         "downloadingViaProxy": "Descargando desde Google Drive..."
     },
     "errors": {
+        "packageLimit": "El visor admite hasta 250 MiB comprimidos, 500 MiB descomprimidos y 5.000 archivos.",
+        "editable": "Abre este proyecto antiguo en eXeLearning y exporta un sitio web o un ELPX con páginas HTML.",
+        "retryPage": "No se pudo cargar la página. Volver a intentar",
+        "resourceMissing": "Falta este recurso en el paquete. Revisa la exportación original.",
+        "clearFailed": "No se pudo borrar el curso guardado. Revisa el almacenamiento del navegador.",
         "invalidFile": "Selecciona un archivo .zip o .elpx válido.",
         "emptyZip": "El fichero parece estar vacío.",
         "noHtmlFiles": "No se encontraron archivos HTML en el archivo.",
-        "processingFailed": "Error al procesar el archivo.",
+        "processingFailed": "No se pudo abrir el curso. Comprueba que incluye todos sus recursos y vuelve a intentarlo.",
         "swNotSupported": "Este navegador no soporta Service Workers.",
         "swSecureContext": "Los Service Workers requieren un contexto seguro (HTTPS o localhost).",
         "swTimeout": "Tiempo de espera agotado.",

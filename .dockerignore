@@ -4,6 +4,7 @@
 .idea
 .claude
 node_modules
+tests
 scripts
 docs
 server.js
